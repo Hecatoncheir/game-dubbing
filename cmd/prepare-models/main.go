@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"dispatch-dub/internal/models"
+	"game-dubbing/internal/models"
 )
 
 func main() {

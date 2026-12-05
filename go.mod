@@ -1,4 +1,4 @@
-module dispatch-dub
+module game-dubbing
 
 go 1.23.0
 

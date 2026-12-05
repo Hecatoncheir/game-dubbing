@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"dispatch-dub/internal/dub"
+	"game-dubbing/internal/dub"
 	"github.com/spf13/pflag"
 )
 

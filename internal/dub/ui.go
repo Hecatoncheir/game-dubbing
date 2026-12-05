@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"dispatch-dub/internal/dispatch"
+	"game-dubbing/internal/dispatch"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 )
@@ -380,7 +380,7 @@ const cliHelp = `Русская озвучка игр
   go run main.go вход.wav выход.wav --text "Русская реплика" [--exact-text]
 
 Этапы команды game: status, subtitles, characters, text, render, pack, build.
-Сборка программы: go build -o bin/game-dubbing .
+Сборка программы: go build
 `
 
 func commandHelp(args []string) bool {

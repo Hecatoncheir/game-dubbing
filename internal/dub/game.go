@@ -2,9 +2,9 @@ package dub
 
 import (
 	"context"
-	"dispatch-dub/internal/dispatch"
 	"errors"
 	"fmt"
+	"game-dubbing/internal/dispatch"
 	"maps"
 	"math"
 	"os"

@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dispatch-dub/internal/unreal"
+	"game-dubbing/internal/unreal"
 )
 
 var fieldNames = []string{"source", "entry", "line_key", "character", "start_tick", "end_tick", "ticks_per_second", "in_playback", "en", "ru"}

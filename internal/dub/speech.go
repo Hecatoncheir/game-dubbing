@@ -7,7 +7,7 @@ import (
 	"math"
 	"path/filepath"
 
-	"dispatch-dub/internal/models"
+	"game-dubbing/internal/models"
 
 	ort "github.com/yalue/onnxruntime_go"
 )

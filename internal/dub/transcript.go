@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"dispatch-dub/internal/models"
+	"game-dubbing/internal/models"
 )
 
 type transcriber struct {

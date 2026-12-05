@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"dispatch-dub/internal/dispatch"
-	"dispatch-dub/internal/models"
+	"game-dubbing/internal/dispatch"
+	"game-dubbing/internal/models"
 )
 
 type needs uint8
