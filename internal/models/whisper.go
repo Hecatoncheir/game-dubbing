@@ -1,0 +1,65 @@
+package models
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+const whisperRevision = "197887742188b0ca0368e350b6815e57a80e1375"
+const whisperWeights = "asr/ggml-small-q5_1.bin"
+
+func Whisper(ctx context.Context) (binary, weights string, err error) {
+	root, err := Root()
+	if err != nil {
+		return "", "", err
+	}
+	model := bundle{"https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", []artifact{{whisperWeights, "", "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"}}}
+	if err = prepare(ctx, root, model); err != nil {
+		return "", "", err
+	}
+	weights = filepath.Join(root, whisperWeights)
+	if binary, err = exec.LookPath("whisper-cli"); err == nil {
+		return binary, weights, nil
+	}
+	binary = filepath.Join(root, "asr", "whisper-cli-"+whisperRevision[:10])
+	if info, e := os.Stat(binary); e == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+		return binary, weights, nil
+	}
+	if err = buildWhisper(ctx, root, binary); err != nil {
+		return "", "", err
+	}
+	return binary, weights, nil
+}
+
+func buildWhisper(ctx context.Context, root, binary string) error {
+	const archive = "asr/whisper-" + whisperRevision + ".tar.gz"
+	src := bundle{"https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/" + whisperRevision, []artifact{{archive, "", "8c3f3a14c50f38b0cd32856118200d346add3407706fa663b7fd9ce95960510e"}}}
+	if err := prepare(ctx, root, src); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(binary), ".build-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	fmt.Println("Сборка whisper-cli для локального распознавания речи…")
+	steps := [][]string{
+		{"-E", "tar", "xzf", filepath.Join(root, archive)},
+		{"-S", "whisper.cpp-" + whisperRevision, "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_SDL2=OFF"},
+		{"--build", "build", "--config", "Release", "--target", "whisper-cli", "--parallel", "4"},
+	}
+	for _, args := range steps {
+		cmd := exec.CommandContext(ctx, "cmake", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			if len(out) > 3000 {
+				out = out[len(out)-3000:]
+			}
+			return fmt.Errorf("сборка whisper-cli (CMake и C++): %w\n%s", err, out)
+		}
+	}
+	return os.Rename(filepath.Join(dir, "build", "bin", "whisper-cli"), binary)
+}

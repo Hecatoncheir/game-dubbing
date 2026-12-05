@@ -1,0 +1,268 @@
+package dub
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+type gamePaths struct {
+	Characters, Original, Translate, Dist string
+	OriginalText                          string `yaml:"original_text"`
+	TranslateText                         string `yaml:"translate_text"`
+	LegacyDub                             string `yaml:"dub,omitempty"`
+}
+
+func (d gamePaths) dirs() []string {
+	return []string{d.Characters, d.Original, d.OriginalText, d.TranslateText, d.Translate, d.Dist}
+}
+
+type character struct {
+	Reference, Fingerprint string
+	Speaker                int
+}
+type lineSpec struct {
+	ID        string `yaml:"id"`
+	Character string
+	Exact     bool `yaml:"exact_text"`
+}
+type packedFile struct {
+	Format, Target, Line string
+	SourceHash           string `yaml:"source_sha256"`
+	Quality              int    `yaml:"vorbis_quality"`
+	Samples              map[string]string
+}
+type packageSpec struct {
+	Archive string
+	Files   []packedFile
+}
+type lineState struct {
+	State             string `yaml:"state"`
+	Translated        bool   `yaml:"translated"`
+	Input             string `yaml:"input_sha256,omitempty"`
+	Audio             string `yaml:"wav_sha256,omitempty"`
+	Words             string `yaml:"spoken_text_sha256,omitempty"`
+	TranslationSource string `yaml:"translation_source_sha256,omitempty"`
+	GeneratedText     string `yaml:"generated_translation_sha256,omitempty"`
+	Problem           string `yaml:"problem,omitempty"`
+}
+type progress struct {
+	Total, Translated, Dubbed, Pending int
+	TranslationPercent                 float64 `yaml:"translation_percent"`
+	Percent                            float64
+	Archive                            string `yaml:"archive_status"`
+	ArchiveInput                       string `yaml:"archive_input_sha256,omitempty"`
+	ArchiveHash                        string `yaml:"archive_sha256,omitempty"`
+	Lines                              map[string]lineState
+	Characters                         map[string]string
+	Transcripts                        map[string]transcriptState `yaml:"transcripts,omitempty"`
+}
+type transcriptState struct {
+	Audio    string `yaml:"wav_sha256"`
+	Text     string `yaml:"text_sha256"`
+	Language string `yaml:"language"`
+}
+type spec struct {
+	Version        int
+	Game, Scope    string
+	SteamDir       string `yaml:"steam_dir"`
+	SourceLanguage string `yaml:"source_language"`
+	Paths          gamePaths
+	Characters     map[string]character
+	Lines          []lineSpec
+	Package        packageSpec
+	Progress       progress
+}
+type profile struct {
+	spec
+	root     string
+	document yaml.Node
+	voices   map[string]characterFiles
+}
+
+func localPath(s string) bool {
+	return s != "" && s != "." && path.Clean(s) == s && filepath.IsLocal(s) && !strings.ContainsAny(s, ":\\\x00")
+}
+
+func (p *profile) validate(stage string) error {
+	if p.Version != 1 || p.Game == "" || len(p.Characters) == 0 {
+		return fmt.Errorf("нужны version: 1, название игры и персонажи в characters или lines")
+	}
+	dirs := p.Paths.dirs()
+	for i, s := range dirs {
+		if !localPath(s) {
+			return fmt.Errorf("недопустимый каталог %q", s)
+		}
+		for j, t := range dirs {
+			if i != j && (s == t || strings.HasPrefix(s, t+"/")) {
+				return fmt.Errorf("пересекаются каталоги %s и %s", s, t)
+			}
+		}
+	}
+	prints := map[string]bool{}
+	for name, c := range p.Characters {
+		if !localPath(name) || !localPath(c.Reference) || !localPath(c.Fingerprint) || prints[c.Fingerprint] || c.Speaker < 0 || c.Speaker > 4 {
+			return fmt.Errorf("неверное описание голоса %s", name)
+		}
+		prints[c.Fingerprint] = true
+	}
+	ids := map[string]bool{}
+	for _, l := range p.Lines {
+		if !localPath(l.ID) || ids[l.ID] {
+			return fmt.Errorf("неверный или повторный ID %q", l.ID)
+		}
+		if _, ok := p.Characters[l.Character]; !ok {
+			return fmt.Errorf("%s: неизвестный персонаж %q", l.ID, l.Character)
+		}
+		ids[l.ID] = true
+	}
+	if stage == "characters" || stage == "status" && len(p.Lines) == 0 {
+		return nil
+	}
+	if len(p.Lines) == 0 {
+		return fmt.Errorf("добавьте реплики в lines")
+	}
+	if !localPath(p.Package.Archive) || path.Ext(p.Package.Archive) != ".zip" || len(p.Package.Files) == 0 {
+		return fmt.Errorf("нужны имя архива .zip и его содержимое")
+	}
+	targets := map[string]bool{}
+	used := map[string]bool{}
+	for _, f := range p.Package.Files {
+		if !localPath(f.Target) || targets[strings.ToLower(f.Target)] {
+			return fmt.Errorf("неверное или повторное назначение %q", f.Target)
+		}
+		targets[strings.ToLower(f.Target)] = true
+		switch f.Format {
+		case "wav":
+			if !ids[f.Line] || len(f.Samples) != 0 {
+				return fmt.Errorf("%s: нужен ID одной реплики", f.Target)
+			}
+			used[f.Line] = true
+		case "fmod-fsb5-vorbis":
+			if len(f.Samples) == 0 || len(f.SourceHash) != 64 || f.Quality < 0 || f.Quality > 10 || f.Line != "" {
+				return fmt.Errorf("%s: проверьте samples, source_sha256 и vorbis_quality", f.Target)
+			}
+			for sample, id := range f.Samples {
+				if sample == "" || !ids[id] {
+					return fmt.Errorf("%s: неизвестная замена %q", f.Target, id)
+				}
+				used[id] = true
+			}
+		default:
+			return fmt.Errorf("неизвестный формат упаковки %q", f.Format)
+		}
+	}
+	for id := range ids {
+		if !used[id] {
+			return fmt.Errorf("%s не входит в итоговый архив", id)
+		}
+	}
+	return nil
+}
+
+func (p *profile) characterDefaults() {
+	discover := p.Characters == nil
+	if discover {
+		p.Characters = map[string]character{}
+	}
+	for _, l := range p.Lines {
+		c, ok := p.Characters[l.Character]
+		if (ok || discover) && c.Reference == "" {
+			c.Reference = l.ID + ".wav"
+			p.Characters[l.Character] = c
+		}
+	}
+	for name, c := range p.Characters {
+		if c.Fingerprint == "" {
+			c.Fingerprint = name + ".json"
+			p.Characters[name] = c
+		}
+	}
+}
+
+func readProfile(root, stage string) (*profile, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "spec.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	p := &profile{root: root}
+	p.SourceLanguage = "en"
+	p.Paths = gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text", Translate: "translate", Dist: "dist"}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err = dec.Decode(&p.spec); err != nil {
+		return nil, err
+	}
+	switch {
+	case p.Paths.LegacyDub != "" && p.Paths.TranslateText != "":
+		return nil, fmt.Errorf("укажите translate_text и translate без устаревшего ключа dub")
+	case p.Paths.LegacyDub != "":
+		p.Paths.TranslateText, p.Paths.Translate = p.Paths.Translate, p.Paths.LegacyDub
+	case p.Paths.TranslateText == "":
+		p.Paths.TranslateText = "translate_text"
+	}
+	if err = dec.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("ожидается один документ YAML")
+	}
+	if err = yaml.Unmarshal(raw, &p.document); err != nil {
+		return nil, err
+	}
+	p.characterDefaults()
+	if err = p.validate(stage); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+func (p *profile) file(dir, name string) string {
+	return filepath.Join(p.root, dir, filepath.FromSlash(name))
+}
+func (p *profile) save() error {
+	// Редактируется только узел progress: комментарии и порядок авторских настроек сохраняются.
+	root := p.document.Content[0]
+	var next yaml.Node
+	if err := next.Encode(p.Progress); err != nil {
+		return err
+	}
+	var old *yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Value == "progress" {
+			old = root.Content[i+1]
+			break
+		}
+	}
+	if old != nil {
+		var previous progress
+		if old.Decode(&previous) == nil && reflect.DeepEqual(previous, p.Progress) {
+			return nil
+		}
+		*old = next
+	} else {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "progress"}, &next)
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&p.document); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(p.root, "spec.yaml"), buf.Bytes())
+}
+func signature(fields ...any) string {
+	data, err := json.Marshal(fields)
+	if err != nil {
+		panic(err)
+	} // Входы — только строки, числа и спецификация упаковки.
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}

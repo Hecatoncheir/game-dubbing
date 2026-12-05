@@ -1,0 +1,59 @@
+package dub
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	ort "github.com/yalue/onnxruntime_go"
+)
+
+// Буферы входных тензоров живут до завершения вызова ONNX Runtime.
+type tensorInput func() (ort.Value, error)
+
+func tensor[T ort.TensorData](data []T, dims ...int64) tensorInput {
+	return func() (ort.Value, error) {
+		return ort.NewTensor(ort.Shape(dims), data)
+	}
+}
+
+// Все используемые графы возвращают один запрошенный тензор float32.
+func infer(ctx context.Context, session *ort.DynamicAdvancedSession, args ...tensorInput) ([]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	inputs := make([]ort.Value, 0, len(args))
+	for _, arg := range args {
+		t, err := arg()
+		if err != nil {
+			return nil, err
+		}
+		defer t.Destroy()
+		inputs = append(inputs, t)
+	}
+	options, err := ort.NewRunOptions()
+	if err != nil {
+		return nil, err
+	}
+	defer options.Destroy()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		options.Terminate()
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	output := []ort.Value{nil}
+	if err := session.RunWithOptions(inputs, output, options); err != nil {
+		return nil, err
+	}
+	defer output[0].Destroy()
+	value, ok := output[0].(*ort.Tensor[float32])
+	if !ok {
+		return nil, fmt.Errorf("неожиданный тип тензора %T", output[0])
+	}
+	return slices.Clone(value.GetData()), nil
+}
