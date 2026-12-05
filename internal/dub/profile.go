@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"game-dubbing/internal/dispatch"
@@ -21,11 +22,12 @@ type gamePaths struct {
 	Characters, Original, Translate, Dist string
 	OriginalText                          string `yaml:"original_text"`
 	TranslateText                         string `yaml:"translate_text"`
+	DubText                               string `yaml:"translate_text_for_dub"`
 	LegacyDub                             string `yaml:"dub,omitempty"`
 }
 
 func (d gamePaths) dirs() []string {
-	return []string{d.Characters, d.Original, d.OriginalText, d.TranslateText, d.Translate, d.Dist}
+	return []string{d.Characters, d.Original, d.OriginalText, d.TranslateText, d.DubText, d.Translate, d.Dist}
 }
 
 type character struct {
@@ -51,24 +53,27 @@ type packageSpec struct {
 type lineState struct {
 	State             string `yaml:"state"`
 	Translated        bool   `yaml:"translated"`
+	Adapted           bool   `yaml:"adapted,omitempty"`
+	AdaptSource       string `yaml:"adaptation_input_sha256,omitempty"`
 	Official          bool   `yaml:"has_official_subtitle,omitempty"`
 	Input             string `yaml:"input_sha256,omitempty"`
 	Audio             string `yaml:"wav_sha256,omitempty"`
 	Words             string `yaml:"spoken_text_sha256,omitempty"`
+	PhoneticSpelling  bool   `yaml:"phonetic_spelling,omitempty"`
 	TranslationSource string `yaml:"translation_source_sha256,omitempty"`
 	GeneratedText     string `yaml:"generated_translation_sha256,omitempty"`
 	Problem           string `yaml:"problem,omitempty"`
 }
 type progress struct {
-	Total, Translated, Dubbed, Pending int
-	TranslationPercent                 float64 `yaml:"translation_percent"`
-	Percent                            float64
-	Archive                            string `yaml:"archive_status"`
-	ArchiveInput                       string `yaml:"archive_input_sha256,omitempty"`
-	ArchiveHash                        string `yaml:"archive_sha256,omitempty"`
-	Lines                              map[string]lineState
-	Characters                         map[string]string
-	Transcripts                        map[string]transcriptState `yaml:"transcripts,omitempty"`
+	Total, Translated, Adapted, Dubbed, Pending int
+	TranslationPercent                          float64 `yaml:"translation_percent"`
+	Percent                                     float64
+	Archive                                     string `yaml:"archive_status"`
+	ArchiveInput                                string `yaml:"archive_input_sha256,omitempty"`
+	ArchiveHash                                 string `yaml:"archive_sha256,omitempty"`
+	Lines                                       map[string]lineState
+	Characters                                  map[string]string
+	Transcripts                                 map[string]transcriptState `yaml:"transcripts,omitempty"`
 }
 type transcriptState struct {
 	Audio    string `yaml:"wav_sha256"`
@@ -85,8 +90,9 @@ type spec struct {
 	Subtitles      *subtitleSpec `yaml:"subtitles,omitempty"`
 	Version        int
 	Game, Scope    string
-	SteamDir       string `yaml:"steam_dir"`
-	SourceLanguage string `yaml:"source_language"`
+	SteamDir       string            `yaml:"steam_dir"`
+	SourceLanguage string            `yaml:"source_language"`
+	Pronunciations map[string]string `yaml:"pronunciations,omitempty"`
 	Paths          gamePaths
 	Characters     map[string]character
 	Lines          []lineSpec
@@ -95,19 +101,39 @@ type spec struct {
 }
 type profile struct {
 	spec
-	root       string
-	document   yaml.Node
-	voices     map[string]characterFiles
-	references dispatch.References
+	root         string
+	document     yaml.Node
+	voices       map[string]characterFiles
+	references   dispatch.References
+	needsReading bool
 }
 
 func localPath(s string) bool {
 	return s != "" && s != "." && path.Clean(s) == s && filepath.IsLocal(s) && !strings.ContainsAny(s, ":\\\x00")
 }
 
+var spokenWord = regexp.MustCompile(`[\p{L}\p{M}\p{N}]+(?:[-’'][\p{L}\p{M}\p{N}]+)*%?`)
+
+func (p *profile) spokenText(text string) string {
+	if len(p.Pronunciations) == 0 {
+		return text
+	}
+	return spokenWord.ReplaceAllStringFunc(text, func(word string) string {
+		if pronunciation, ok := p.Pronunciations[word]; ok {
+			return pronunciation
+		}
+		return word
+	})
+}
+
 func (p *profile) validate(stage string) error {
 	if p.Version != 1 || p.Game == "" {
 		return fmt.Errorf("нужны version: 1 и название игры")
+	}
+	for word, pronunciation := range p.Pronunciations {
+		if word == "" || spokenWord.FindString(word) != word || strings.TrimSpace(pronunciation) == "" {
+			return fmt.Errorf("проверьте произношение %q в pronunciations", word)
+		}
 	}
 	if sub := p.Subtitles; sub != nil {
 		if sub.Format != "dispatch" || len(sub.Episodes) == 0 {
@@ -240,7 +266,7 @@ func readProfile(root, stage string) (*profile, error) {
 	}
 	p := &profile{root: root}
 	p.SourceLanguage = "en"
-	p.Paths = gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text", Translate: "translate", Dist: "dist"}
+	p.Paths = gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text", DubText: "translate_text_for_dub", Translate: "translate", Dist: "dist"}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err = dec.Decode(&p.spec); err != nil {

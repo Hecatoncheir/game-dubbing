@@ -62,7 +62,7 @@ func profileMeters(p *profile) []string {
 			ready++
 		}
 	}
-	return []string{meter("Голоса", ready, len(s.Characters)), meter("Переводы", s.Translated, s.Total), meter("Озвучка", s.Dubbed, s.Total)}
+	return []string{meter("Голоса", ready, len(s.Characters)), meter("Переводы", s.Translated, s.Total), meter("Текст дубляжа", s.Adapted, s.Total), meter("Озвучка", s.Dubbed, s.Total)}
 }
 func profileDetails(p *profile) []string {
 	s := p.Progress

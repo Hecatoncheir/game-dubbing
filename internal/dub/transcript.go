@@ -50,9 +50,9 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	return text, nil
 }
 
-func (p *profile) needsTranscript(id, source, translation, wavHash string, oldLine lineState) bool {
+func (p *profile) needsTranscript(id, source, wavHash string) bool {
 	if source == "" {
-		return translation == "" || oldLine.GeneratedText == signature(translation)
+		return true
 	}
 	old, ok := p.Progress.Transcripts[id]
 	return ok && old.Text == signature(source) && (old.Audio != wavHash || old.Language != p.SourceLanguage)
@@ -69,14 +69,17 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 	if err != nil && !os.IsNotExist(err) {
 		return lineState{}, err
 	}
+	old := p.Progress.Lines[id]
+	if text != "" {
+		return p.inspectLine(l, old), nil
+	}
 	wav := p.file(p.Paths.Original, id+".wav")
 	hash, err := fileDigest(wav)
 	if err != nil {
 		return lineState{}, err
 	}
-	old := p.Progress.Lines[id]
 	official := p.references.Russian(id, source)
-	if official == "" && p.needsTranscript(id, source, text, hash, old) {
+	if official == "" && p.needsTranscript(id, source, hash) {
 		fmt.Println("  Распознавание", id)
 		source, err = a.recognize(ctx, wav, p.SourceLanguage)
 		if err != nil {
@@ -94,21 +97,19 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 		}
 		official = p.references.Russian(id, source)
 	}
-	if !translationState(source, text, official, old).Translated {
-		text = official
-		if text == "" {
-			fmt.Println("  Перевод", id)
-			text, err = translate(ctx, source)
-			if err != nil {
-				return lineState{}, err
-			}
-		} else {
-			fmt.Println("  Официальный субтитр", id)
-		}
-		if err = atomicWrite(path, []byte(text+"\n")); err != nil {
+	text = official
+	if text == "" {
+		fmt.Println("  Перевод", id)
+		text, err = translate(ctx, source)
+		if err != nil {
 			return lineState{}, err
 		}
-		old.GeneratedText, old.TranslationSource = signature(text), signature(source)
+	} else {
+		fmt.Println("  Официальный субтитр", id)
 	}
+	if err = atomicWrite(path, []byte(text+"\n")); err != nil {
+		return lineState{}, err
+	}
+	old.GeneratedText, old.TranslationSource = signature(text), signature(source)
 	return p.inspectLine(l, old), nil
 }

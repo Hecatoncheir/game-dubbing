@@ -48,6 +48,9 @@ func scanLibrary(ctx context.Context) tea.Msg {
 		}
 	}
 	l.env, err = environmentStatus(ctx)
+	if err == nil {
+		err = checkReadingNeeds(ctx, l.games, l.env)
+	}
 	for _, g := range l.games {
 		if g.profile != nil && g.profile.Subtitles != nil {
 			_, e := dispatch.RepakPath()
@@ -62,7 +65,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 type gameStage struct{ id, label string }
 
 var stages = []gameStage{
-	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"},
+	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"},
 }
 
 func (m *dashboard) availableStages() []gameStage {
@@ -397,9 +400,9 @@ const cliHelp = `Русская озвучка игр
   go run main.go game Games/Dispatch        Собрать одну игру
   go run main.go game Games/Dispatch --stage status
                                             Показать готовность профиля
-  go run main.go вход.wav выход.wav --text "Русская реплика" [--exact-text]
+  go run main.go вход.wav выход.wav --text "Русская реплика"
 
-Этапы команды game: status, subtitles, characters, text, render, pack, build.
+Этапы команды game: status, subtitles, characters, text, adapt, render, pack, build.
 Сборка программы: go build
 `
 

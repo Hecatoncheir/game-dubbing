@@ -22,6 +22,7 @@ type voskText struct {
 	ids        map[string]int64
 	vocab      map[string]int64
 	dictionary map[string]pronunciation
+	readings   map[string]string
 }
 
 func scanFile(path string, consume func(string) error) error {

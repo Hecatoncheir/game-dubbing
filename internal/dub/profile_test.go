@@ -43,20 +43,19 @@ func TestGamePaths(t *testing.T) {
 	}
 }
 
-func TestTranslationAfterOriginalEdit(t *testing.T) {
+func TestExistingTranslationHasPriority(t *testing.T) {
 	old := lineState{TranslationSource: signature("Hello"), GeneratedText: signature("Привет")}
 	for _, tc := range []struct {
-		original, translation string
-		ready, automatic      bool
+		translation      string
+		ready, automatic bool
 	}{
-		{"Hello", "Привет", true, true},
-		{"Goodbye", "Привет", false, true},
-		{"Goodbye", "Пока!", true, false},
-		{"Goodbye", "", false, false},
+		{"Привет", true, true},
+		{"Пока!", true, false},
+		{"", false, false},
 	} {
-		s := translationState(tc.original, tc.translation, "", old)
+		s := translationState(tc.translation, "Официальная строка", old)
 		if s.Translated != tc.ready || (s.GeneratedText != "") != tc.automatic {
-			t.Errorf("%q, %q: неожиданное состояние %+v", tc.original, tc.translation, s)
+			t.Errorf("%q: неожиданное состояние %+v", tc.translation, s)
 		}
 	}
 }
@@ -71,6 +70,38 @@ func TestCharacterDefaults(t *testing.T) {
 	p.characterDefaults()
 	if len(p.Characters) != 1 || p.Characters["a"].Reference != "samples/a.wav" || p.Characters["a"].Fingerprint != "first.json" {
 		t.Fatal(p.Characters)
+	}
+}
+
+func TestCachedDubMustMatchPreparedWords(t *testing.T) {
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{Original: "original", OriginalText: "original_text", TranslateText: "translate_text", DubText: "translate_text_for_dub", Translate: "translate"}}}
+	l := lineSpec{ID: "one", Character: "hero"}
+	p.voices = map[string]characterFiles{"hero": {vector: []float32{1}}}
+	const text = "Давайте, соберитесь.\n"
+	for path, data := range map[string]string{"original/one.wav": "оригинал", "translate_text/one.txt": text, "translate_text_for_dub/one.txt": text, "translate/one.wav": "дубль"} {
+		if err := atomicWrite(filepath.Join(p.root, path), []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := p.inspectLine(l, lineState{})
+	old.Audio, _ = fileDigest(p.file(p.Paths.Translate, "one.wav"))
+	for _, spoken := range []string{"Давайте, соберитесь, пожалуйста.\n", text} {
+		path := p.file(p.Paths.Translate, "one.txt")
+		if err := atomicWrite(path, []byte(spoken)); err != nil {
+			t.Fatal(err)
+		}
+		old.Words, _ = fileDigest(path)
+		got := p.inspectLine(l, old)
+		if !got.Translated || (got.State == "ready") != (spoken == text) {
+			t.Errorf("произнесено %q: состояние %+v", spoken, got)
+		}
+	}
+}
+
+func TestPronunciationsMatchWholeWords(t *testing.T) {
+	p := profile{spec: spec{Pronunciations: map[string]string{"40%": "сорок процентов", "Ralph's": "Ральфс", "VAND-GO": "Ванд-Го"}}}
+	if got := p.spokenText("VAND-GO, 40% в Ralph's. 140%?"); got != "Ванд-Го, сорок процентов в Ральфс. 140%?" {
+		t.Fatal(got)
 	}
 }
 
@@ -129,18 +160,15 @@ func TestPreparationBarriers(t *testing.T) {
 func TestTranscriptOwnership(t *testing.T) {
 	p := profile{spec: spec{SourceLanguage: "en", Progress: progress{Transcripts: map[string]transcriptState{"line": {Text: signature("Hi"), Audio: "old", Language: "en"}}}}}
 	for _, tc := range []struct {
-		source, translated, hash string
-		old                      lineState
-		want                     bool
+		source, hash string
+		want         bool
 	}{
-		{"", "", "new", lineState{}, true},
-		{"", "Привет", "new", lineState{}, false},
-		{"", "Привет", "new", lineState{GeneratedText: signature("Привет")}, true},
-		{"Hi", "Привет", "old", lineState{}, false},
-		{"Hi", "Привет", "new", lineState{}, true},
-		{"Hello!", "Привет", "new", lineState{}, false},
+		{"", "new", true},
+		{"Hi", "old", false},
+		{"Hi", "new", true},
+		{"Hello!", "new", false},
 	} {
-		if got := p.needsTranscript("line", tc.source, tc.translated, tc.hash, tc.old); got != tc.want {
+		if got := p.needsTranscript("line", tc.source, tc.hash); got != tc.want {
 			t.Error(tc, got)
 		}
 	}

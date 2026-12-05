@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,7 +27,8 @@ const (
 	chat
 	vorbis
 	pakReader
-	everything = voices | speech | asr | chat | vorbis | pakReader
+	timing
+	everything = voices | speech | asr | chat | vorbis | pakReader | timing
 )
 
 func needed(p *profile, stage string) needs {
@@ -34,7 +36,7 @@ func needed(p *profile, stage string) needs {
 		return pakReader
 	}
 	var n needs
-	if stage == "text" || stage == "render" || stage == "build" {
+	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
 			return pakReader
 		}
@@ -60,11 +62,17 @@ func needed(p *profile, stage string) needs {
 			if !s.Translated && !s.Official {
 				n |= chat
 			}
-			if stage != "text" {
-				n |= speech
-				if !line.Exact && !s.Official {
+			if stage == "text" {
+				continue
+			}
+			if !s.Adapted {
+				n |= timing
+				if !line.Exact {
 					n |= chat
 				}
+			}
+			if stage != "adapt" {
+				n |= speech
 			}
 		}
 	}
@@ -78,7 +86,65 @@ func needed(p *profile, stage string) needs {
 			}
 		}
 	}
+	if n&(speech|timing) != 0 && p.needsReading {
+		n |= chat
+	}
 	return n
+}
+
+// При недоступном GigaChat меню проверяет словарь лишь для игр с оставшейся озвучкой.
+func checkReadingNeeds(ctx context.Context, games []gameEntry, env environment) error {
+	if len(env.missing(chat)) == 0 || len(env.missing(speech)) != 0 {
+		return nil
+	}
+	var frontend *voskText
+	for _, game := range games {
+		p := game.profile
+		if p == nil || needed(p, "build")&(chat|speech) != speech {
+			continue
+		}
+		if frontend == nil {
+			root, err := models.Root()
+			if err != nil {
+				return err
+			}
+			frontend, err = loadVoskText(filepath.Join(root, voskModelDir))
+			if err != nil {
+				return err
+			}
+		}
+		p.needsReading = p.hasUnreadableLine(ctx, frontend)
+	}
+	return ctx.Err()
+}
+
+func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
+	for _, line := range p.Lines {
+		state := p.Progress.Lines[line.ID]
+		if ctx.Err() != nil {
+			return false
+		}
+		if state.State == "ready" || state.State == "blocked" {
+			continue
+		}
+		dir := p.Paths.TranslateText
+		if state.Adapted {
+			dir = p.Paths.DubText
+		}
+		text, _ := readTextFile(p.file(dir, line.ID+".txt"))
+		if text == "" && state.Official {
+			source, _ := p.sourceText(line.ID)
+			text = p.references.Russian(line.ID, source)
+		}
+		if text == "" {
+			continue
+		}
+		text = p.spokenText(text)
+		if _, err := v.encode(text); err != nil && len(v.unreadableParts(text)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 type requirement struct {
@@ -137,16 +203,16 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	ffmpegReady := ffmpegErr == nil
 	conf := string(cfg)
 	e := environment{
-		{"Linux x86-64", voices | speech, platform, "platform"},
+		{"Linux x86-64", voices | speech | timing, platform, "platform"},
 		{"FFmpeg", voices | speech | asr | vorbis, ffmpegReady, "ffmpeg"},
 		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
 		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
-		{"ffprobe", speech, onPath("ffprobe"), "ffmpeg"},
+		{"ffprobe", speech | timing, onPath("ffprobe"), "ffmpeg"},
 		{"Rubber Band", speech, onPath("rubberband"), "rubberband"},
-		{"ONNX Runtime", voices | speech, s.Runtime, "encoder"},
+		{"ONNX Runtime", voices | speech | timing, s.Runtime, "encoder"},
 		{"OpenVoice V2 · отпечатки", voices | speech, s.Encoder, "encoder"},
 		{"OpenVoice V2 · перенос тембра", speech, s.Converter && s.Watermark, "speech"},
-		{"Vosk-TTS", speech, s.Vosk, "speech"},
+		{"Vosk-TTS", speech | timing, s.Vosk, "vosk"},
 		{"Whisper · модель", asr, s.WhisperModel, "whisper"},
 		{"whisper-cli", asr, s.WhisperCLI, "whisper"},
 		{"Ollama · локальный сервер", chat, online, "serve"},
@@ -179,7 +245,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, whisper, server, giga, repak bool
+	var encoder, full, vosk, whisper, server, giga, repak bool
 	for _, c := range missing {
 		switch c.fix {
 		case "platform":
@@ -190,6 +256,8 @@ func installPlan(missing environment) ([]installStep, error) {
 			encoder = true
 		case "speech":
 			full = true
+		case "vosk":
+			vosk = true
 		case "whisper":
 			whisper = true
 		case "serve":
@@ -225,6 +293,9 @@ func installPlan(missing environment) ([]installStep, error) {
 			label = "Скачать комплект озвучки Vosk-TTS, OpenVoice V2 и ONNX Runtime"
 		}
 		steps = append(steps, installStep{label, func(ctx context.Context) error { _, err := models.Speech(ctx, !full); return err }})
+	}
+	if vosk && !full {
+		steps = append(steps, installStep{"Скачать Vosk-TTS и ONNX Runtime", func(ctx context.Context) error { _, err := models.Vosk(ctx); return err }})
 	}
 	if whisper {
 		steps = append(steps, installStep{"Подготовить Whisper и whisper-cli", func(ctx context.Context) error { _, _, err := models.Whisper(ctx); return err }})

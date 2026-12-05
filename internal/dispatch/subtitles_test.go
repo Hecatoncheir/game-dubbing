@@ -78,3 +78,29 @@ func TestReferencesUseExactLineAndScene(t *testing.T) {
 		}
 	}
 }
+
+func TestForeignEpisodeSampleRequiresEvidence(t *testing.T) {
+	other := line{"Line_Robert_cf091c", "cf091c", "Robert", "I didn't see that there.", "Я даже не заметил."}
+	byID := map[string]line{other.id: other}
+	for _, tc := range []struct {
+		original              string
+		local, explicit, want bool
+	}{
+		{"Come on, stay focused.", false, false, false},
+		{"Come on, stay focused.", false, true, false},
+		{"", false, false, false},
+		{other.en, false, false, true},
+		{"", false, true, true},
+		{"", true, false, true},
+	} {
+		own := catalog{}
+		if tc.local {
+			own[other.ref] = other
+		}
+		sample := Sample{Line: "episode-05/Ep105Barks/cf091c", Key: "cf091c", Original: tc.original, Explicit: tc.explicit}
+		rows, _, err := sampleRows(byID, own, []Sample{sample})
+		if err != nil || (len(rows) != 0) != tc.want {
+			t.Errorf("%+v: строки %v, ошибка %v", tc, rows, err)
+		}
+	}
+}

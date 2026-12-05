@@ -12,7 +12,7 @@ import (
 )
 
 func TestRequirementsForStage(t *testing.T) {
-	p := &profile{spec: spec{Lines: []lineSpec{{ID: "intro", Exact: true}}, Progress: progress{Characters: map[string]string{"hero": "ready"}, Lines: map[string]lineState{}}}}
+	p := &profile{spec: spec{Lines: []lineSpec{{ID: "intro"}}, Progress: progress{Characters: map[string]string{"hero": "ready"}, Lines: map[string]lineState{}}}}
 	for _, tc := range []struct {
 		stage, state string
 		translated   bool
@@ -20,15 +20,39 @@ func TestRequirementsForStage(t *testing.T) {
 	}{
 		{"characters", "pending_source", false, 0},
 		{"build", "pending_dub", true, speech},
-		{"build", "pending_source", false, asr | chat | speech},
+		{"adapt", "pending_adaptation", true, chat | timing},
+		{"adapt", "pending_dub", true, 0},
+		{"build", "pending_source", false, asr | chat | speech | timing},
 		{"text", "pending_translation", false, chat},
 		{"pack", "ready", true, 0},
 		{"build", "ready", true, 0},
 	} {
-		p.Progress.Lines["intro"] = lineState{State: tc.state, Translated: tc.translated}
+		p.Progress.Lines["intro"] = lineState{State: tc.state, Translated: tc.translated, Adapted: tc.state == "pending_dub" || tc.state == "ready"}
 		if got := needed(p, tc.stage); got != tc.want {
 			t.Errorf("%s/%s: %v, ожидалось %v", tc.stage, tc.state, got, tc.want)
 		}
+	}
+}
+
+func TestReadingRequiresChatOnlyForUnrenderedUnreadableText(t *testing.T) {
+	v := testReadingFrontend()
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{DubText: "texts"}, Lines: []lineSpec{{ID: "one"}}, Progress: progress{Lines: map[string]lineState{}}}}
+	if err := atomicWrite(p.file("texts", "one.txt"), []byte("Скидка 40%.")); err != nil {
+		t.Fatal(err)
+	}
+	p.Progress.Lines["one"] = lineState{State: "pending_dub", Translated: true, Adapted: true}
+	p.needsReading = p.hasUnreadableLine(context.Background(), v)
+	if needed(p, "render")&chat == 0 || needed(p, "text")&chat != 0 {
+		t.Fatal("произношение требуется только для озвучки")
+	}
+	p.Pronunciations = map[string]string{"40%": "сорок процентов"}
+	if p.hasUnreadableLine(context.Background(), v) {
+		t.Fatal("произношение уже задано в профиле")
+	}
+	p.Pronunciations = nil
+	p.Progress.Lines["one"] = lineState{State: "ready", Translated: true}
+	if p.hasUnreadableLine(context.Background(), v) {
+		t.Fatal("дубль готов")
 	}
 }
 
@@ -64,7 +88,7 @@ func TestMenuImportsSubtitlesBeforeCheckingChat(t *testing.T) {
 		Lines:     []lineSpec{{ID: "one"}},
 		Progress:  progress{Lines: map[string]lineState{"one": {State: "pending_translation"}}},
 	}}
-	m := &dashboard{page: stagesPage, library: library{
+	m := &dashboard{page: stagesPage, stage: 2, library: library{
 		games: []gameEntry{{root: dir, profile: p}},
 		env: environment{
 			{"repak", pakReader, true, "repak"},

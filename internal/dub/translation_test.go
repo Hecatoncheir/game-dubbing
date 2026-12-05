@@ -99,7 +99,7 @@ func TestOfficialSubtitlePreparation(t *testing.T) {
 	l := p.Lines[0]
 	prepare := func(want string) {
 		t.Helper()
-		if got := needed(p, "build"); got&(asr|chat) != 0 {
+		if got := needed(p, "text"); got&(asr|chat) != 0 {
 			t.Fatalf("лишние зависимости при наличии субтитра: %v", got)
 		}
 		s, err := p.prepareText(context.Background(), l, nil)
@@ -114,9 +114,8 @@ func TestOfficialSubtitlePreparation(t *testing.T) {
 	}
 	prepare("Давай пять.")
 	table("Пусть будет пять.")
-	if p.Progress.Lines[l.ID].State != "pending_translation" {
-		t.Fatal("изменившийся официальный текст должен обновиться")
-	}
+	prepare("Давай пять.")
+	put("translate_text/s/one.txt", " \n")
 	prepare("Пусть будет пять.")
 	put("translate_text/s/one.txt", "Ручная правка.\n")
 	table("Пять.")

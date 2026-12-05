@@ -154,16 +154,24 @@ func Root() (string, error) {
 }
 
 func Speech(ctx context.Context, encoderOnly bool) (string, error) {
+	bundles := []bundle{runtimeBundle, encoderBundle}
+	if !encoderOnly {
+		bundles = append(bundles, voskBundle, converterBundle, watermarkBundle)
+	}
+	return speechBundles(ctx, bundles...)
+}
+
+func Vosk(ctx context.Context) (string, error) {
+	return speechBundles(ctx, runtimeBundle, voskBundle)
+}
+
+func speechBundles(ctx context.Context, bundles ...bundle) (string, error) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return "", fmt.Errorf("этот комплект ONNX Runtime предназначен для Linux x86-64")
 	}
 	root, err := Root()
 	if err != nil {
 		return "", err
-	}
-	bundles := []bundle{runtimeBundle, encoderBundle}
-	if !encoderOnly {
-		bundles = append(bundles, voskBundle, converterBundle, watermarkBundle)
 	}
 	for _, b := range bundles {
 		if err := prepare(ctx, root, b); err != nil {

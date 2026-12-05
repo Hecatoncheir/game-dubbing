@@ -14,10 +14,13 @@ import (
 
 var errPronunciation = errors.New("Vosk не смог произнести текст")
 
+const voskModelDir = "vosk-model-tts-ru-0.9-multi"
+
 type recorder struct {
-	reference, dir                            string
+	reference                                 string
 	speaker                                   int
 	initialized                               bool
+	timingOnly                                bool
 	startErr                                  error
 	frontend                                  *voskText
 	target                                    []float32
@@ -25,7 +28,13 @@ type recorder struct {
 }
 
 func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
-	root, err := models.Speech(ctx, encoderOnly)
+	var root string
+	var err error
+	if r.timingOnly {
+		root, err = models.Vosk(ctx)
+	} else {
+		root, err = models.Speech(ctx, encoderOnly)
+	}
 	if err != nil {
 		return err
 	}
@@ -45,11 +54,13 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	if err := opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableBasic); err != nil {
 		return err
 	}
-	vdir := filepath.Join(root, "vosk-model-tts-ru-0.9-multi")
+	vdir := filepath.Join(root, voskModelDir)
 	odir := filepath.Join(root, "openvoice-v2")
-	r.encoder, err = ort.NewDynamicAdvancedSession(filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, []string{"tone_embedding"}, opts)
-	if err != nil || encoderOnly {
-		return err
+	if !r.timingOnly {
+		r.encoder, err = ort.NewDynamicAdvancedSession(filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, []string{"tone_embedding"}, opts)
+		if err != nil || encoderOnly {
+			return err
+		}
 	}
 	r.frontend, err = loadVoskText(vdir)
 	if err != nil {
@@ -63,7 +74,6 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	}{
 		{&r.bert, filepath.Join(vdir, "bert", "model.onnx"), []string{"input_ids", "attention_mask", "token_type_ids"}, "logits"},
 		{&r.vosk, filepath.Join(vdir, "model.onnx"), []string{"input", "input_lengths", "scales", "sid", "bert"}, "wav"},
-		{&r.watermark, filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, "audio_marked"},
 	}
 	for _, g := range graphs {
 		if err := ctx.Err(); err != nil {
@@ -74,8 +84,12 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 			return fmt.Errorf("загрузка %s: %w", g.path, err)
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.timingOnly {
 		return ctx.Err()
+	}
+	r.watermark, err = ort.NewDynamicAdvancedSession(filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, []string{"audio_marked"}, opts)
+	if err != nil {
+		return err
 	}
 	r.converter, err = openToneConverter(filepath.Join(odir, "tone_converter.onnx"), opts)
 	return err
@@ -93,7 +107,7 @@ func (r *recorder) close() {
 }
 
 func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, error) {
-	seq, err := r.frontend.encode(text)
+	seq, err := r.frontend.encodeForSpeech(ctx, text)
 	if err != nil {
 		return nil, err
 	}
@@ -129,31 +143,31 @@ func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, erro
 	return wave, nil
 }
 
-func (r *recorder) record(ctx context.Context, text string, index int) (take, error) {
+func (r *recorder) ensureSpeech(ctx context.Context) error {
 	if !r.initialized && r.startErr == nil {
 		r.startErr = r.start(ctx, false)
 	}
-	if r.startErr != nil {
-		return take{}, r.startErr
+	return r.startErr
+}
+
+func (r *recorder) record(ctx context.Context, text, path string) error {
+	if err := r.ensureSpeech(ctx); err != nil {
+		return err
 	}
 	if r.target == nil {
 		var err error
 		r.target, err = r.characterVoice(ctx, r.reference)
 		if err != nil {
-			return take{}, err
+			return err
 		}
 	}
 	voice, err := r.synthesize(ctx, text)
 	if err != nil {
-		return take{}, err
+		return err
 	}
 	audio, err := r.convert(ctx, voice)
 	if err != nil {
-		return take{}, err
+		return err
 	}
-	path := filepath.Join(r.dir, fmt.Sprintf("take-%d.wav", index))
-	if err := writeVoice(ctx, path, audio); err != nil {
-		return take{}, err
-	}
-	return measure(ctx, text, path)
+	return writeVoice(ctx, path, audio)
 }

@@ -1,0 +1,200 @@
+package dub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"unicode"
+)
+
+type timedPhrase struct {
+	text    string
+	seconds float64
+}
+
+const timingTolerance = 0.10
+
+func (t timedPhrase) timingHint(target float64) string {
+	if t.seconds <= 0 {
+		return ""
+	}
+	hint := fmt.Sprintf("\nБлижайший проверенный вариант: «%s» — %.3f с.", t.text, t.seconds)
+	if math.Abs(t.seconds/target-1) <= timingTolerance {
+		return hint + " Сохрани формулировку."
+	}
+	var syllables int
+	for _, r := range strings.ToLower(t.text) {
+		if strings.ContainsRune("аеёиоуыэюя", r) {
+			syllables++
+		}
+	}
+	action := "Сократи формулировку."
+	if t.seconds < target {
+		action = "Используй более полное выражение той же мысли."
+	}
+	count := max(1, int(math.Round(float64(syllables)*target/t.seconds)))
+	return fmt.Sprintf("%s %s Цель — около %d слогов.", hint, action, count)
+}
+
+func (p *profile) adaptationKey(line lineSpec, subtitle, originalHash string) string {
+	return signature("adapt-v1", model, subtitle, p.spokenText(subtitle), originalHash, line.Character, line.Exact, p.Characters[line.Character].Speaker)
+}
+
+func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (lineState, error) {
+	subtitle, err := readTextFile(p.file(p.Paths.TranslateText, line.ID+".txt"))
+	if err != nil {
+		return lineState{}, err
+	}
+	if subtitle == "" {
+		return lineState{}, errors.New("нет русского субтитра для адаптации")
+	}
+	wav := p.file(p.Paths.Original, line.ID+".wav")
+	ref, err := probe(ctx, wav)
+	if err != nil {
+		return lineState{}, err
+	}
+	original, err := fileDigest(wav)
+	if err != nil {
+		return lineState{}, err
+	}
+	if err := r.ensureSpeech(ctx); err != nil {
+		return lineState{}, err
+	}
+	r.speaker = p.Characters[line.Character].Speaker
+	measure := func(text string) (timedPhrase, error) {
+		text = p.spokenText(text)
+		voice, err := r.synthesize(ctx, text)
+		if err != nil {
+			return timedPhrase{}, err
+		}
+		return timedPhrase{r.frontend.readingFor(text), float64(len(voice)) / voiceRate}, nil
+	}
+	best, err := adaptSubtitle(ctx, subtitle, line.Exact, ref.seconds(), measure)
+	if err != nil {
+		return lineState{}, err
+	}
+	output := p.file(p.Paths.DubText, line.ID+".txt")
+	if err := atomicWrite(output, []byte(best.text+"\n")); err != nil {
+		return lineState{}, err
+	}
+	fmt.Printf("Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
+	old := p.Progress.Lines[line.ID]
+	old.AdaptSource = p.adaptationKey(line, subtitle, original)
+	return p.inspectLine(line, old), nil
+}
+
+const adaptationRules = "Ты редактор русского дубляжа. В поле line дай одну произносимую реплику на русском, которая умещается в указанное время при естественном темпе. Сохрани смысл, отрицания, факты, числа, имена и тон. Сохрани обращение на ты или вы и число адресатов. Убери актёрские ремарки и обозначения шумов. Запиши числа словами, имена — по звучанию. Если исходная формулировка уже подходит, верни её. Без добавления новых подробностей, слов-паразитов, пояснений или вариантов."
+
+// Проверяем пары форм одного повелительного глагола: вернитесь/вернись, слушайте/слушай.
+func changesAddress(source, candidate string) bool {
+	words := func(text string) string {
+		return " " + strings.Join(contextWords.FindAllString(strings.ToLower(text), -1), " ") + " "
+	}
+	a, b := words(source), words(candidate)
+	for _, word := range strings.Fields(a + b) {
+		var singular string
+		switch {
+		case strings.HasSuffix(word, "итесь"):
+			singular = strings.TrimSuffix(word, "тесь") + "сь"
+		case strings.HasSuffix(word, "йтесь"), strings.HasSuffix(word, "ьтесь"):
+			singular = strings.TrimSuffix(word, "тесь") + "ся"
+		case strings.HasSuffix(word, "йте"), strings.HasSuffix(word, "ите"), strings.HasSuffix(word, "ьте"):
+			singular = strings.TrimSuffix(word, "те")
+		default:
+			continue
+		}
+		pluralForm, singularForm := " "+word+" ", " "+singular+" "
+		if strings.Contains(a, pluralForm) && !strings.Contains(b, pluralForm) && strings.Contains(b, singularForm) ||
+			strings.Contains(b, pluralForm) && !strings.Contains(a, pluralForm) && strings.Contains(a, singularForm) {
+			return true
+		}
+	}
+	return false
+}
+
+func faithfulAdaptation(ctx context.Context, subtitle, text string) (bool, error) {
+	if changesAddress(subtitle, text) {
+		return false, nil
+	}
+	const rules = "Сверь русский субтитр и предложенный дубль по смыслу. Длительность уже проверена. В поле verdict верни только да или нет. Да — если сохранены факты, имена, числа, отрицания, тон, адресат и форма обращения (ты/вы, один человек/группа). Допустимы более краткая фраза, запись чисел словами и удаление непроизносимых ремарок. Нет — если есть новая мысль, потеря смысла или смена лица/обращения."
+	content, err := requestChatField(ctx, "verdict", rules, "Субтитр: "+subtitle+"\nПредложенный дубль: "+text, 42)
+	if err != nil {
+		return false, err
+	}
+	var reply struct{ Verdict string }
+	return json.Unmarshal([]byte(content), &reply) == nil && strings.EqualFold(strings.TrimSpace(reply.Verdict), "да"), nil
+}
+
+func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target float64, measure func(string) (timedPhrase, error)) (timedPhrase, error) {
+	if exact {
+		return measure(subtitle)
+	}
+	var best timedPhrase
+	seen := map[string]bool{}
+	// Ремарку нельзя выбирать в качестве дубля даже при совпадении длительности.
+	hasDirections := strings.ContainsAny(subtitle, "()[]{}")
+	if !hasDirections {
+		take, err := measure(subtitle)
+		if err != nil && !errors.Is(err, errPronunciation) {
+			return best, err
+		}
+		if err == nil {
+			best = take
+			seen[subtitle], seen[take.text] = true, true
+		}
+	}
+	base := fmt.Sprintf("Русский субтитр: %s\nДлительность оригинала: %.3f с.", subtitle, target)
+	var feedback string
+	for attempt := 0; attempt < 3; attempt++ {
+		fmt.Printf("  GigaChat готовит текст на %.3f с, попытка %d\n", target, attempt+1)
+		prompt := base + feedback + best.timingHint(target)
+		if attempt == 0 && hasDirections {
+			prompt += "\nДля первого замера выпиши дословно произносимые слова исходного субтитра, удалив ремарки."
+		}
+		content, err := requestChatField(ctx, "line", adaptationRules, prompt, 42+attempt)
+		if err != nil {
+			return best, err
+		}
+		var reply struct{ Line string }
+		if err = json.Unmarshal([]byte(content), &reply); err != nil || strings.ContainsAny(reply.Line, "()[]{}\n\r") || strings.IndexFunc(reply.Line, func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
+			feedback = "\nПредыдущий ответ отклонён. Верни одну русскую реплику без ремарок."
+			continue
+		}
+		text := strings.TrimSpace(reply.Line)
+		if !seen[text] {
+			take, err := measure(text)
+			if errors.Is(err, errPronunciation) {
+				feedback = "\nVosk не смог прочитать предложенный вариант. Запиши произношение русскими словами."
+				continue
+			}
+			if err != nil {
+				return best, err
+			}
+			if best.text == "" || math.Abs(take.seconds-target) < math.Abs(best.seconds-target) {
+				ok, err := faithfulAdaptation(ctx, subtitle, take.text)
+				if err != nil {
+					return best, err
+				}
+				if !ok {
+					feedback = "\nПредыдущий вариант «" + text + "» отклонён. Сохрани смысл и исходную форму обращения."
+					continue
+				}
+				best = take
+			}
+			seen[text], seen[take.text] = true, true
+			feedback = fmt.Sprintf("\nПоследняя проба: «%s» — %.3f с. Предложи другой вариант ближе к длительности оригинала.", take.text, take.seconds)
+		} else {
+			feedback = "\nЭтот вариант уже измерен. Попробуй другую формулировку с тем же смыслом."
+		}
+		if math.Abs(best.seconds/target-1) <= timingTolerance {
+			break
+		}
+	}
+	if best.text == "" {
+		return timedPhrase{}, errors.New("GigaChat не подготовил произносимую русскую реплику за три попытки")
+	}
+	return best, nil
+}

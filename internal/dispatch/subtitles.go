@@ -88,7 +88,10 @@ func readCatalog(dir string) (catalog, error) {
 }
 
 // Sample связывает назначение из банка FMOD с ключом официального текста.
-type Sample struct{ Line, Key string }
+type Sample struct {
+	Line, Key, Original string
+	Explicit            bool
+}
 
 // Разным именам персонажей может соответствовать один ID. В пределах эпизода
 // используем короткий ID только при однозначном совпадении официального текста.
@@ -109,7 +112,7 @@ func indexIDs(lists []catalog) map[string]line {
 	return index
 }
 
-func sampleRows(byID map[string]line, samples []Sample) ([]row, map[string]bool, error) {
+func sampleRows(byID map[string]line, own catalog, samples []Sample) ([]row, map[string]bool, error) {
 	var rows []row
 	used := map[string]bool{}
 	for _, s := range samples {
@@ -118,7 +121,16 @@ func sampleRows(byID map[string]line, samples []Sample) ([]row, map[string]bool,
 			continue
 		}
 		if l.ref == "" {
-			return nil, nil, fmt.Errorf("неоднозначный ключ локализации %s для %s", s.Key, s.Line)
+			if s.Explicit {
+				return nil, nil, fmt.Errorf("неоднозначный ключ локализации %s для %s", s.Key, s.Line)
+			}
+			continue
+		}
+		if s.Original != "" && s.Original != l.en {
+			continue
+		}
+		if _, local := own[l.ref]; !local && s.Original == "" && !s.Explicit {
+			continue
 		}
 		rows = append(rows, row{"FMOD", s.Line, l.id, l.actor, "", "", "", "1", l.en, l.ru})
 		used[l.ref] = true
@@ -149,7 +161,7 @@ func episodeRows(ctx context.Context, root string, episode int, catalogs map[str
 		if parts == nil {
 			return line{}, fmt.Errorf("неверная ссылка на реплику %s", ref)
 		}
-		if l := byID[parts[2]]; l.ref != "" {
+		if l := byID[parts[2]]; l.ref == ref {
 			return l, nil
 		}
 		return line{ref: ref, id: parts[2], actor: parts[1]}, nil
@@ -162,7 +174,7 @@ func episodeRows(ctx context.Context, root string, episode int, catalogs map[str
 	if len(files) == 0 {
 		return nil, fmt.Errorf("не найдены кат-сцены эпизода %d в %s", episode, dir)
 	}
-	rows, timed, err := sampleRows(byID, samples)
+	rows, timed, err := sampleRows(byID, own, samples)
 	if err != nil {
 		return nil, err
 	}
