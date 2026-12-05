@@ -40,6 +40,7 @@ type packedFile struct {
 	SourceHash           string `yaml:"source_sha256"`
 	Quality              int    `yaml:"vorbis_quality"`
 	Samples              map[string]string
+	Timelines            map[string]timelineSpec `yaml:"timelines,omitempty" json:",omitempty"`
 }
 type packageSpec struct {
 	Archive string
@@ -71,7 +72,14 @@ type transcriptState struct {
 	Text     string `yaml:"text_sha256"`
 	Language string `yaml:"language"`
 }
+type subtitleSpec struct {
+	LineKeys map[string]string `yaml:"line_keys,omitempty"`
+	Format   string
+	Episodes []int
+}
+
 type spec struct {
+	Subtitles      *subtitleSpec `yaml:"subtitles,omitempty"`
 	Version        int
 	Game, Scope    string
 	SteamDir       string `yaml:"steam_dir"`
@@ -94,8 +102,29 @@ func localPath(s string) bool {
 }
 
 func (p *profile) validate(stage string) error {
-	if p.Version != 1 || p.Game == "" || len(p.Characters) == 0 {
-		return fmt.Errorf("нужны version: 1, название игры и персонажи в characters или lines")
+	if p.Version != 1 || p.Game == "" {
+		return fmt.Errorf("нужны version: 1 и название игры")
+	}
+	if sub := p.Subtitles; sub != nil {
+		if sub.Format != "dispatch" || len(sub.Episodes) == 0 {
+			return fmt.Errorf("укажите subtitles.format: dispatch и список episodes")
+		}
+		seen := map[int]bool{}
+		for _, ep := range sub.Episodes {
+			if ep < 1 || ep > 8 || seen[ep] {
+				return fmt.Errorf("неверный или повторный эпизод Dispatch %d", ep)
+			}
+			seen[ep] = true
+		}
+	}
+	if stage == "subtitles" {
+		if p.Subtitles == nil {
+			return fmt.Errorf("добавьте в spec.yaml раздел subtitles с форматом и эпизодами")
+		}
+		return nil
+	}
+	if len(p.Characters) == 0 && !(stage == "status" && len(p.Lines) == 0 && p.Subtitles != nil) {
+		return fmt.Errorf("нужны персонажи в characters или lines")
 	}
 	dirs := p.Paths.dirs()
 	for i, s := range dirs {
@@ -143,12 +172,12 @@ func (p *profile) validate(stage string) error {
 		targets[strings.ToLower(f.Target)] = true
 		switch f.Format {
 		case "wav":
-			if !ids[f.Line] || len(f.Samples) != 0 {
+			if !ids[f.Line] || len(f.Samples)+len(f.Timelines) != 0 {
 				return fmt.Errorf("%s: нужен ID одной реплики", f.Target)
 			}
 			used[f.Line] = true
 		case "fmod-fsb5-vorbis":
-			if len(f.Samples) == 0 || len(f.SourceHash) != 64 || f.Quality < 0 || f.Quality > 10 || f.Line != "" {
+			if len(f.Samples)+len(f.Timelines) == 0 || len(f.SourceHash) != 64 || f.Quality < 0 || f.Quality > 10 || f.Line != "" {
 				return fmt.Errorf("%s: проверьте samples, source_sha256 и vorbis_quality", f.Target)
 			}
 			for sample, id := range f.Samples {
@@ -156,6 +185,17 @@ func (p *profile) validate(stage string) error {
 					return fmt.Errorf("%s: неизвестная замена %q", f.Target, id)
 				}
 				used[id] = true
+			}
+			for sample, t := range f.Timelines {
+				if sample == "" || f.Samples[sample] != "" || !localPath(t.Original) || !strings.HasSuffix(t.Original, ".wav") || len(t.Clips) == 0 {
+					return fmt.Errorf("%s: неверное описание дорожки %q", f.Target, sample)
+				}
+				for _, clip := range t.Clips {
+					if !ids[clip.Line] || clip.Start < 0 || clip.End <= clip.Start || clip.SourceStart != nil && *clip.SourceStart < 0 {
+						return fmt.Errorf("%s/%s: неверный интервал реплики %q", f.Target, sample, clip.Line)
+					}
+					used[clip.Line] = true
+				}
 			}
 		default:
 			return fmt.Errorf("неизвестный формат упаковки %q", f.Format)

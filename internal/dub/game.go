@@ -2,6 +2,7 @@ package dub
 
 import (
 	"context"
+	"dispatch-dub/internal/dispatch"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -57,16 +59,16 @@ func runGame(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
 		f.PrintDefaults()
 	}
-	stage := f.String("stage", "build", "Этап: status, characters, text, render, pack или build")
+	stage := f.String("stage", "build", "Этап: status, subtitles, characters, text, render, pack или build")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|characters|text|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|subtitles|characters|text|render|pack|build]")
 	}
 	switch *stage {
-	case "status", "characters", "text", "render", "pack", "build":
+	case "status", "subtitles", "characters", "text", "render", "pack", "build":
 	default:
 		return fmt.Errorf("неизвестный этап %q", *stage)
 	}
@@ -213,7 +215,7 @@ func (p *profile) inspect() {
 	}
 	p.summarize()
 	p.Progress.Archive = "pending"
-	if p.allVoicesReady() && p.Progress.Pending == 0 && p.Progress.ArchiveInput == p.archiveInput() {
+	if p.allVoicesReady() && p.Progress.Pending == 0 && p.Progress.ArchiveInput != "" && p.Progress.ArchiveInput == p.archiveInput() {
 		h, e := fileDigest(p.file(p.Paths.Dist, p.Package.Archive))
 		if e == nil && h == p.Progress.ArchiveHash {
 			p.Progress.Archive = "ready"
@@ -300,6 +302,9 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 	if err != nil {
 		return err
 	}
+	if stage == "subtitles" {
+		return p.importSubtitles(ctx, steam, p.Subtitles.Episodes)
+	}
 	p.inspect()
 	if stage == "status" {
 		p.report()
@@ -316,6 +321,17 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 }
 
 func (p *profile) processStages(ctx context.Context, stage, steam string) error {
+	if stage == "text" || stage == "render" || stage == "build" {
+		missing, err := p.missingSubtitles()
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			if err := p.importSubtitles(ctx, steam, missing); err != nil {
+				return err
+			}
+		}
+	}
 	if stage != "pack" {
 		if err := p.prepareVoices(ctx); err != nil {
 			return err
@@ -380,4 +396,52 @@ func (p *profile) processLines(ctx context.Context, stage string, work func(line
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (p *profile) importSubtitles(ctx context.Context, steam string, episodes []int) error {
+	dir, err := p.steamPath(steam)
+	if err != nil {
+		return err
+	}
+	samples := map[int][]dispatch.Sample{}
+	for _, file := range p.Package.Files {
+		for name, id := range file.Samples {
+			first, _, ok := strings.Cut(id, "/")
+			if !ok || !strings.HasPrefix(first, "episode-") {
+				continue
+			}
+			ep, err := strconv.Atoi(strings.TrimPrefix(first, "episode-"))
+			if err != nil || !slices.Contains(episodes, ep) {
+				continue
+			}
+			key := p.Subtitles.LineKeys[name]
+			if key == "" {
+				key = name
+			}
+			samples[ep] = append(samples[ep], dispatch.Sample{Line: id, Key: key})
+		}
+	}
+	return dispatch.Import(ctx, dir, p.file("subtitles", ""), episodes, samples)
+}
+
+func (p *profile) missingSubtitles() ([]int, error) {
+	if p.Subtitles == nil {
+		return nil, nil
+	}
+	var missing []int
+	for _, ep := range p.Subtitles.Episodes {
+		path := p.file("subtitles", fmt.Sprintf("episode-%02d.tsv", ep))
+		stat, err := os.Stat(path)
+		switch {
+		case os.IsNotExist(err):
+			missing = append(missing, ep)
+		case err != nil:
+			return nil, err
+		case !stat.Mode().IsRegular():
+			return nil, fmt.Errorf("ожидался файл %s", path)
+		case stat.Size() == 0:
+			return nil, fmt.Errorf("таблица %s пуста", path)
+		}
+	}
+	return missing, nil
 }

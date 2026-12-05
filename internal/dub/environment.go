@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"dispatch-dub/internal/dispatch"
 	"dispatch-dub/internal/models"
 )
 
@@ -24,11 +25,20 @@ const (
 	asr
 	chat
 	vorbis
-	everything = voices | speech | asr | chat | vorbis
+	pakReader
+	everything = voices | speech | asr | chat | vorbis | pakReader
 )
 
 func needed(p *profile, stage string) needs {
+	if stage == "subtitles" {
+		return pakReader
+	}
 	var n needs
+	if stage == "text" || stage == "render" || stage == "build" {
+		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
+			n |= pakReader
+		}
+	}
 	if stage != "pack" {
 		for _, s := range p.Progress.Characters {
 			if s == "pending" {
@@ -169,11 +179,13 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, whisper, server, giga bool
+	var encoder, full, whisper, server, giga, repak bool
 	for _, c := range missing {
 		switch c.fix {
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
+		case "repak":
+			repak = true
 		case "encoder":
 			encoder = true
 		case "speech":
@@ -197,6 +209,9 @@ func installPlan(missing environment) ([]installStep, error) {
 			return nil, fmt.Errorf("установите системные пакеты через менеджер дистрибутива и повторите проверку: %s", strings.Join(pkgs, ", "))
 		}
 		steps = append(steps, terminalCommand(append([]string{"sudo", "pacman", "-S", "--needed"}, pkgs...)...))
+	}
+	if repak {
+		steps = append(steps, installStep{"Скачать repak 0.2.3 для чтения архивов Dispatch", dispatch.InstallRepak})
 	}
 	if server {
 		if !onPath("systemctl") {

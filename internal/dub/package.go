@@ -14,7 +14,40 @@ func (p *profile) archiveInput() string {
 	for id, l := range p.Progress.Lines {
 		inputs[id] = l.Audio
 	}
+	bases := map[string]string{}
+	for _, f := range p.Package.Files {
+		for _, t := range f.Timelines {
+			if _, ok := bases[t.Original]; ok {
+				continue
+			}
+			h, err := fileDigest(p.file(p.Paths.Original, t.Original))
+			if err != nil {
+				return ""
+			}
+			bases[t.Original] = h
+		}
+	}
+	if len(bases) > 0 {
+		return signature("dispatch-timeline-v1", p.Package, inputs, bases)
+	}
 	return signature("dispatch-zip-v1", p.Package, inputs)
+}
+
+func (p *profile) steamPath(override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	if filepath.IsAbs(p.SteamDir) {
+		return p.SteamDir, nil
+	}
+	if !localPath(p.SteamDir) {
+		return "", fmt.Errorf("укажите каталог игры в steam_dir или --steam-dir")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local/share/Steam/steamapps/common", p.SteamDir), nil
 }
 
 func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
@@ -22,14 +55,9 @@ func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if steam == "" {
-		steam = p.SteamDir
-		if !filepath.IsAbs(steam) {
-			if !localPath(steam) {
-				return nil, fmt.Errorf("укажите каталог игры в steam_dir или --steam-dir")
-			}
-			steam = filepath.Join(home, ".local/share/Steam/steamapps/common", steam)
-		}
+	steam, err = p.steamPath(steam)
+	if err != nil {
+		return nil, err
 	}
 	cache := filepath.Join(home, ".cache", "dispatch-dub", "banks", f.SourceHash+".bank")
 	data, err := os.ReadFile(cache)
@@ -59,11 +87,32 @@ func (p *profile) packedData(ctx context.Context, steam string, f packedFile) ([
 	}
 	voices := map[string]encodedVoice{}
 	for sample, id := range f.Samples {
-		v, err := encodeVorbis(ctx, p.file(p.Paths.Translate, id+".wav"), f.Quality)
+		ref, err := probe(ctx, p.file(p.Paths.Original, id+".wav"))
+		if err != nil {
+			return nil, err
+		}
+		v, err := encodeVorbis(ctx, p.file(p.Paths.Translate, id+".wav"), f.Quality, ref.Channels)
 		if err != nil {
 			return nil, err
 		}
 		voices[sample] = v
+	}
+	if len(f.Timelines) > 0 {
+		dir, err := os.MkdirTemp("", "dispatch-timeline-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		for sample, t := range f.Timelines {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			v, err := p.encodeTimeline(ctx, t, filepath.Join(dir, "scene.wav"), f.Quality)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", sample, err)
+			}
+			voices[sample] = v
+		}
 	}
 	return replaceBank(original, voices)
 }

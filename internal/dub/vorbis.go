@@ -21,8 +21,8 @@ type encodedVoice struct {
 }
 
 // Таблица поиска FSB содержит пары «номер отсчёта, смещение пакета».
-func encodeVorbis(ctx context.Context, wav string, quality int) (encodedVoice, error) {
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", wav, "-map", "0:a:0", "-c:a", "libvorbis", "-q:a", strconv.Itoa(quality), "-f", "ogg", "pipe:1")
+func encodeVorbis(ctx context.Context, wav string, quality, channels int) (encodedVoice, error) {
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", wav, "-map", "0:a:0", "-ac", strconv.Itoa(channels), "-c:a", "libvorbis", "-q:a", strconv.Itoa(quality), "-f", "ogg", "pipe:1")
 	cmd.Stderr = os.Stderr
 	ogg, err := cmd.Output()
 	if err != nil {

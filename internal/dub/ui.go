@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"dispatch-dub/internal/dispatch"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 )
@@ -47,12 +48,39 @@ func scanLibrary(ctx context.Context) tea.Msg {
 		}
 	}
 	l.env, err = environmentStatus(ctx)
+	for _, g := range l.games {
+		if g.profile != nil && g.profile.Subtitles != nil {
+			_, e := dispatch.RepakPath()
+			l.env = append(l.env, requirement{"repak · архивы Dispatch", pakReader, e == nil, "repak"})
+			break
+		}
+	}
 	l.err = errors.Join(l.err, err)
 	return l
 }
 
-var stages = []struct{ id, label string }{
+type gameStage struct{ id, label string }
+
+var stages = []gameStage{
 	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"},
+}
+
+func (m *dashboard) availableStages() []gameStage {
+	g := m.current()
+	if g == nil || g.profile == nil {
+		return stages[:1]
+	}
+	items := stages
+	if len(g.profile.Lines) == 0 {
+		items = stages[1:2]
+		if len(g.profile.Characters) == 0 {
+			items = nil
+		}
+	}
+	if g.profile.Subtitles == nil {
+		return items
+	}
+	return append(items[:len(items):len(items)], gameStage{"subtitles", "Извлечь официальные субтитры"})
 }
 
 type screen int
@@ -163,7 +191,7 @@ func (m *dashboard) start() tea.Cmd {
 		m.failed = true
 		return nil
 	}
-	s := stages[m.stage]
+	s := m.availableStages()[m.stage]
 	if missing := m.env.missing(m.requirements(s.id)); len(missing) > 0 {
 		m.offer(missing)
 		return nil
@@ -191,9 +219,6 @@ func (m *dashboard) open() tea.Cmd {
 			return nil
 		}
 		m.page, m.stage, m.scroll = stagesPage, 0, 0
-		if g != nil && len(g.profile.Lines) == 0 {
-			m.stage = 1
-		}
 	case stagesPage:
 		return m.start()
 	case envPage:
@@ -205,7 +230,7 @@ func (m *dashboard) open() tea.Cmd {
 		m.page = m.back
 		m.verifyInstall = everything
 		if m.page == stagesPage {
-			m.verifyInstall = m.requirements(stages[m.stage].id)
+			m.verifyInstall = m.requirements(m.availableStages()[m.stage].id)
 		}
 		return job("Подготовка окружения", func() error { return runInstall(m.ctx, steps) })
 	}
@@ -220,9 +245,7 @@ func (m *dashboard) move(delta int) {
 	case gamesPage:
 		m.game = max(0, min(m.game+delta, len(m.games)))
 	case stagesPage:
-		if g := m.current(); g != nil && len(g.profile.Lines) > 0 {
-			m.stage = max(0, min(m.stage+delta, len(stages)-1))
-		}
+		m.stage = max(0, min(m.stage+delta, len(m.availableStages())-1))
 	default:
 		m.scroll = max(0, min(m.scroll+delta, max(0, len(m.pageLines())-m.bodyHeight())))
 	}
@@ -250,8 +273,8 @@ func (m *dashboard) selectAfterRefresh(l library) {
 		if len(m.games) == 0 || old != nil && (g == nil || g.root != old.root || g.err != nil) {
 			m.page = gamesPage
 		}
-		if m.page == stagesPage && g != nil && len(g.profile.Lines) == 0 {
-			m.stage = 1
+		if m.page == stagesPage {
+			m.stage = max(0, min(m.stage, len(m.availableStages())-1))
 		}
 	}
 }
@@ -356,7 +379,7 @@ const cliHelp = `Русская озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика" [--exact-text]
 
-Этапы команды game: status, characters, text, render, pack, build.
+Этапы команды game: status, subtitles, characters, text, render, pack, build.
 Сборка программы: go build -o bin/game-dubbing .
 `
 

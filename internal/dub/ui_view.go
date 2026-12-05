@@ -114,10 +114,7 @@ func (m *dashboard) menuLines() []string {
 	} else {
 		title = "Этап"
 		selected = m.stage
-		for i, s := range stages {
-			if g == nil && i != 0 || g != nil && len(g.profile.Lines) == 0 && i != 1 {
-				continue
-			}
+		for i, s := range m.availableStages() {
 			items = append(items, option(s.label, i == m.stage))
 		}
 		selected = min(selected, len(items)-1)

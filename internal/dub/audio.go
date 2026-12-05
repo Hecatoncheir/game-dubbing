@@ -11,6 +11,7 @@ import (
 )
 
 type wavInfo struct {
+	Channels int    `json:"channels"`
 	Rate     int    `json:"sample_rate,string"`
 	Frames   int64  `json:"duration_ts"`
 	TimeBase string `json:"time_base"`
@@ -20,7 +21,7 @@ func (w wavInfo) seconds() float64 { return float64(w.Frames) / float64(w.Rate) 
 
 func probe(ctx context.Context, path string) (wavInfo, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "stream=sample_rate,time_base,duration_ts", "-of", "json", "-i", path)
+		"-show_entries", "stream=sample_rate,time_base,duration_ts,channels", "-of", "json", "-i", path)
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
 	if err != nil {
