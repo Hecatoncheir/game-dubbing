@@ -22,9 +22,9 @@ type options struct {
 
 func parseArgs(args []string) (options, error) {
 	var o options
-	flags := pflag.NewFlagSet("dispatch-dub", pflag.ContinueOnError)
+	flags := pflag.NewFlagSet("game-dubbing", pflag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Запуск: dispatch-dub ОРИГИНАЛ.wav РЕЗУЛЬТАТ.wav --text 'Русская реплика' [параметры]")
+		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing ОРИГИНАЛ.wav РЕЗУЛЬТАТ.wav --text 'Русская реплика' [параметры]")
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&o.text, "text", "", "Русский текст реплики")
@@ -137,9 +137,34 @@ func validatePaths(o options) error {
 
 func Run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return runAllGames(ctx, "Games")
+		if !interactiveTerminal() {
+			fmt.Println("Для пакетной сборки используйте команду build.")
+			return doctor(ctx)
+		}
+		return runUI(ctx)
 	}
-	if len(args) > 0 && args[0] == "game" {
+	if commandHelp(args) {
+		fmt.Print(cliHelp)
+		return nil
+	}
+	switch args[0] {
+	case "ui", "doctor", "build":
+		if commandHelp(args[1:]) {
+			fmt.Print(cliHelp)
+			return nil
+		}
+		if err := noArgs(args[0], args[1:]); err != nil {
+			return err
+		}
+		switch args[0] {
+		case "ui":
+			return runUI(ctx)
+		case "doctor":
+			return doctor(ctx)
+		default:
+			return runAllGames(ctx, "Games")
+		}
+	case "game":
 		return runGame(ctx, args[1:])
 	}
 	o, err := parseArgs(args)

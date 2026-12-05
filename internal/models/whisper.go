@@ -11,27 +11,34 @@ import (
 const whisperRevision = "197887742188b0ca0368e350b6815e57a80e1375"
 const whisperWeights = "asr/ggml-small-q5_1.bin"
 
+var whisperModel = bundle{"https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", []artifact{{whisperWeights, "", "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"}}}
+
 func Whisper(ctx context.Context) (binary, weights string, err error) {
 	root, err := Root()
 	if err != nil {
 		return "", "", err
 	}
-	model := bundle{"https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", []artifact{{whisperWeights, "", "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"}}}
-	if err = prepare(ctx, root, model); err != nil {
+	if err = prepare(ctx, root, whisperModel); err != nil {
 		return "", "", err
 	}
 	weights = filepath.Join(root, whisperWeights)
-	if binary, err = exec.LookPath("whisper-cli"); err == nil {
-		return binary, weights, nil
-	}
-	binary = filepath.Join(root, "asr", "whisper-cli-"+whisperRevision[:10])
-	if info, e := os.Stat(binary); e == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+	binary, ready := whisperBinary(root)
+	if ready {
 		return binary, weights, nil
 	}
 	if err = buildWhisper(ctx, root, binary); err != nil {
 		return "", "", err
 	}
 	return binary, weights, nil
+}
+
+func whisperBinary(root string) (string, bool) {
+	if path, err := exec.LookPath("whisper-cli"); err == nil {
+		return path, true
+	}
+	path := filepath.Join(root, "asr", "whisper-cli-"+whisperRevision[:10])
+	info, err := os.Stat(path)
+	return path, err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
 }
 
 func buildWhisper(ctx context.Context, root, binary string) error {
@@ -50,6 +57,11 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 		{"-E", "tar", "xzf", filepath.Join(root, archive)},
 		{"-S", "whisper.cpp-" + whisperRevision, "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_SDL2=OFF"},
 		{"--build", "build", "--config", "Release", "--target", "whisper-cli", "--parallel", "4"},
+	}
+	if _, err := exec.LookPath("make"); err != nil {
+		if _, err := exec.LookPath("ninja"); err == nil {
+			steps[1] = append(steps[1], "-G", "Ninja")
+		}
 	}
 	for _, args := range steps {
 		cmd := exec.CommandContext(ctx, "cmake", args...)

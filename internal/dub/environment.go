@@ -1,0 +1,268 @@
+package dub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"dispatch-dub/internal/models"
+)
+
+type needs uint8
+
+const (
+	voices needs = 1 << iota
+	speech
+	asr
+	chat
+	vorbis
+	everything = voices | speech | asr | chat | vorbis
+)
+
+func needed(p *profile, stage string) needs {
+	var n needs
+	if stage != "pack" {
+		for _, s := range p.Progress.Characters {
+			if s == "pending" {
+				n |= voices
+				break
+			}
+		}
+		if stage == "characters" {
+			return n
+		}
+		for _, line := range p.Lines {
+			s := p.Progress.Lines[line.ID]
+			if s.State == "ready" || s.State == "blocked" {
+				continue
+			}
+			if s.State == "pending_source" {
+				n |= asr
+			}
+			if !s.Translated {
+				n |= chat
+			}
+			if stage != "text" {
+				n |= speech
+				if !line.Exact {
+					n |= chat
+				}
+			}
+		}
+	}
+	if stage == "pack" && (!p.allVoicesReady() || p.Progress.Pending != 0) {
+		return n
+	}
+	if (stage == "build" || stage == "pack") && p.Progress.Archive != "ready" {
+		for _, f := range p.Package.Files {
+			if f.Format != "wav" {
+				n |= vorbis
+			}
+		}
+	}
+	return n
+}
+
+type requirement struct {
+	name  string
+	uses  needs
+	ready bool
+	// Встроенное действие или имя пакета Arch Linux.
+	fix string
+}
+type environment []requirement
+
+func (e environment) missing(n needs) environment {
+	var result environment
+	for _, c := range e {
+		if c.uses&n != 0 && !c.ready {
+			result = append(result, c)
+		}
+	}
+	return result
+}
+
+func onPath(name string) bool { _, err := exec.LookPath(name); return err == nil }
+
+const ollamaURL = "http://127.0.0.1:11434/api/"
+
+func ollamaStatus(ctx context.Context) (online, hasModel bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ollamaURL+"tags", nil)
+	if err != nil {
+		return
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var tags struct{ Models []struct{ Name string } }
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&tags) != nil {
+		return
+	}
+	for _, m := range tags.Models {
+		if strings.EqualFold(m.Name, model) {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+func environmentStatus(ctx context.Context) (environment, error) {
+	s, err := models.Inspect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	online, hasModel := ollamaStatus(ctx)
+	platform := runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+	cfg, ffmpegErr := exec.CommandContext(ctx, "ffmpeg", "-buildconf").CombinedOutput()
+	ffmpegReady := ffmpegErr == nil
+	conf := string(cfg)
+	e := environment{
+		{"Linux x86-64", voices | speech, platform, "platform"},
+		{"FFmpeg", voices | speech | asr | vorbis, ffmpegReady, "ffmpeg"},
+		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
+		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
+		{"ffprobe", speech, onPath("ffprobe"), "ffmpeg"},
+		{"Rubber Band", speech, onPath("rubberband"), "rubberband"},
+		{"ONNX Runtime", voices | speech, s.Runtime, "encoder"},
+		{"OpenVoice V2 · отпечатки", voices | speech, s.Encoder, "encoder"},
+		{"OpenVoice V2 · перенос тембра", speech, s.Converter && s.Watermark, "speech"},
+		{"Vosk-TTS", speech, s.Vosk, "speech"},
+		{"Whisper · модель", asr, s.WhisperModel, "whisper"},
+		{"whisper-cli", asr, s.WhisperCLI, "whisper"},
+		{"Ollama · локальный сервер", chat, online, "serve"},
+		{"GigaChat · модель в Ollama", chat, hasModel, "pull"},
+	}
+	if !online && !onPath("ollama") {
+		e = append(e, requirement{"Ollama · программа", chat, false, "ollama"})
+	}
+	if !s.WhisperCLI {
+		for _, tool := range []struct{ name, pkg string }{{"cmake", "cmake"}, {"cc", "gcc"}, {"c++", "gcc"}} {
+			e = append(e, requirement{tool.name, asr, onPath(tool.name), tool.pkg})
+		}
+		e = append(e, requirement{"Make или Ninja", asr, onPath("make") || onPath("ninja"), "make"})
+	}
+	return e, ctx.Err()
+}
+
+type installStep struct {
+	label string
+	run   func(context.Context) error
+}
+
+func terminalCommand(args ...string) installStep {
+	return installStep{strings.Join(args, " "), func(ctx context.Context) error {
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return cmd.Run()
+	}}
+}
+
+func installPlan(missing environment) ([]installStep, error) {
+	var pkgs []string
+	var encoder, full, whisper, server, giga bool
+	for _, c := range missing {
+		switch c.fix {
+		case "platform":
+			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
+		case "encoder":
+			encoder = true
+		case "speech":
+			full = true
+		case "whisper":
+			whisper = true
+		case "serve":
+			server = true
+		case "pull":
+			giga = true
+		default:
+			if !slices.Contains(pkgs, c.fix) {
+				pkgs = append(pkgs, c.fix)
+			}
+		}
+
+	}
+	var steps []installStep
+	if len(pkgs) > 0 {
+		if !onPath("pacman") {
+			return nil, fmt.Errorf("установите системные пакеты через менеджер дистрибутива и повторите проверку: %s", strings.Join(pkgs, ", "))
+		}
+		steps = append(steps, terminalCommand(append([]string{"sudo", "pacman", "-S", "--needed"}, pkgs...)...))
+	}
+	if server {
+		if !onPath("systemctl") {
+			return nil, fmt.Errorf("запустите ollama serve и повторите проверку")
+		}
+		steps = append(steps, terminalCommand("sudo", "systemctl", "start", "ollama.service"))
+	}
+	if encoder || full {
+		label := "Скачать ONNX Runtime и кодировщик голоса OpenVoice V2"
+		if full {
+			label = "Скачать комплект озвучки Vosk-TTS, OpenVoice V2 и ONNX Runtime"
+		}
+		steps = append(steps, installStep{label, func(ctx context.Context) error { _, err := models.Speech(ctx, !full); return err }})
+	}
+	if whisper {
+		steps = append(steps, installStep{"Подготовить Whisper и whisper-cli", func(ctx context.Context) error { _, _, err := models.Whisper(ctx); return err }})
+	}
+	if giga {
+		label := "Скачать " + model
+		if server {
+			label = "Проверить GigaChat и при необходимости скачать модель"
+		}
+		steps = append(steps, installStep{label, func(ctx context.Context) error { return prepareGigaChat(ctx, server) }})
+	}
+	return steps, nil
+}
+
+func prepareGigaChat(ctx context.Context, startingServer bool) error {
+	if startingServer {
+		for attempt := 0; attempt < 20; attempt++ {
+			online, installed := ollamaStatus(ctx)
+			if installed {
+				return nil
+			}
+			if online {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	return pullGigaChat(ctx)
+}
+
+func runInstall(ctx context.Context, steps []installStep) error {
+	for i, s := range steps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		fmt.Printf("\n[%d/%d] %s\n", i+1, len(steps), s.label)
+		if err := s.run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", s.label, err)
+		}
+	}
+	return nil
+}
+
+func printEnvironment(w io.Writer, e environment) {
+	for _, c := range e {
+		state := "готово"
+		if !c.ready {
+			state = "требуется подготовка"
+		}
+		fmt.Fprintf(w, "  %-32s  %s\n", c.name, state)
+	}
+}

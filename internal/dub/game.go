@@ -53,13 +53,17 @@ func runAllGames(ctx context.Context, dir string) error {
 
 func runGame(ctx context.Context, args []string) error {
 	f := pflag.NewFlagSet("game", pflag.ContinueOnError)
+	f.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
+		f.PrintDefaults()
+	}
 	stage := f.String("stage", "build", "Этап: status, characters, text, render, pack или build")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: dispatch-dub game Games/Dispatch [--stage status|characters|text|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|characters|text|render|pack|build]")
 	}
 	switch *stage {
 	case "status", "characters", "text", "render", "pack", "build":
@@ -71,13 +75,10 @@ func runGame(ctx context.Context, args []string) error {
 
 func (p *profile) report() {
 	s := p.Progress
-	var ready int
-	for _, state := range s.Characters {
-		if state == "ready" {
-			ready++
-		}
+	fmt.Printf("\n%s\n", p.Game)
+	for _, row := range profileMeters(p) {
+		fmt.Println("  " + row)
 	}
-	fmt.Printf("%s — отпечатки голосов %d/%d\n", p.Game, ready, len(s.Characters))
 	voiceLabels := map[string]string{"ready": "готов", "pending": "нужно создать", "blocked": "ошибка"}
 	for _, name := range slices.Sorted(maps.Keys(s.Characters)) {
 		fmt.Printf("  %s — %s\n", name, voiceLabels[s.Characters[name]])
@@ -86,8 +87,10 @@ func (p *profile) report() {
 		fmt.Println("Реплики для сборки ещё не заданы.")
 		return
 	}
-	archive := map[string]string{"ready": "готов", "pending": "ожидает сборки", "blocked": "ошибка сборки"}
-	fmt.Printf("%s — перевод %d/%d (%.1f%%), озвучка %d/%d (%.1f%%), осталось %d. Архив %s.\n", p.Game, s.Translated, s.Total, s.TranslationPercent, s.Dubbed, s.Total, s.Percent, s.Pending, archive[s.Archive])
+	fmt.Printf("  Архив · %s\n", archiveLabel(s.Archive))
+	if s.Archive == "ready" {
+		fmt.Println(" ", p.file(p.Paths.Dist, p.Package.Archive))
+	}
 	for _, l := range p.Lines {
 		state := s.Lines[l.ID]
 		switch state.State {
@@ -352,7 +355,7 @@ const audioStage = "Озвучка"
 func (p *profile) processLines(ctx context.Context, stage string, work func(lineSpec) (lineState, error)) error {
 	fmt.Printf("%s — %s\n", p.Game, stage)
 	var failures []error
-	for _, l := range p.Lines {
+	for i, l := range p.Lines {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -360,7 +363,7 @@ func (p *profile) processLines(ctx context.Context, stage string, work func(line
 		if old.State == "ready" || stage == textStage && old.Translated && old.State == "pending_dub" {
 			continue
 		}
-		fmt.Println(" ", l.ID)
+		fmt.Printf("  [%d/%d] %s · %s\n", i+1, len(p.Lines), l.Character, l.ID)
 		state, err := work(l)
 		if err == nil && state.State == "blocked" {
 			err = errors.New(state.Problem)

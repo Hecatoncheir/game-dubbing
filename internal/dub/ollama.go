@@ -38,7 +38,7 @@ func ollamaRequest(ctx context.Context, client *http.Client, route string, paylo
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:11434/api/"+route, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ollamaURL+route, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -65,15 +65,22 @@ func postChat(ctx context.Context, payload map[string]any) (string, error) {
 		return result.Message.Content, err
 	}
 	fmt.Println("Ollama загружает", model)
-	var pull struct{ Status, Error string }
-	if err = ollamaRequest(ctx, &http.Client{Timeout: time.Hour, Transport: ollama.Transport}, "pull", map[string]any{"model": model, "stream": false}, &pull); err != nil {
+	if err = pullGigaChat(ctx); err != nil {
 		return "", err
-	}
-	if pull.Status != "success" {
-		return "", fmt.Errorf("загрузка GigaChat: %s %s", pull.Status, pull.Error)
 	}
 	err = ollamaRequest(ctx, ollama, "chat", payload, &result)
 	return result.Message.Content, err
+}
+
+func pullGigaChat(ctx context.Context) error {
+	var pull struct{ Status, Error string }
+	if err := ollamaRequest(ctx, &http.Client{Timeout: time.Hour, Transport: ollama.Transport}, "pull", map[string]any{"model": model, "stream": false}, &pull); err != nil {
+		return err
+	}
+	if pull.Status != "success" {
+		return fmt.Errorf("загрузка GigaChat: %s %s", pull.Status, pull.Error)
+	}
+	return nil
 }
 
 func ask[T any](ctx context.Context, instruction string, input string, field string,
