@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -83,19 +84,50 @@ func pullGigaChat(ctx context.Context) error {
 	return nil
 }
 
+func structuredChat(ctx context.Context, instruction, input, field string, schema map[string]any, temperature float64, seed int) (string, error) {
+	format := map[string]any{"type": "object", "properties": map[string]any{field: schema}, "required": []string{field}, "additionalProperties": false}
+	return postChat(ctx, map[string]any{
+		"model": model, "stream": false, "format": format,
+		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},
+		"options":  map[string]any{"temperature": temperature, "seed": seed, "num_predict": 512},
+	})
+}
+
+func translate(ctx context.Context, source string) (string, error) {
+	const rules = "Переведи реплику персонажа на естественный русский для озвучивания. Сохрани смысл, интонацию и имена. Имена, числа и междометия запиши так, как их произносят по-русски. В поле translation верни только готовую реплику."
+	var problem string
+	for attempt := 0; attempt < 3; attempt++ {
+		prompt := "Оригинальная реплика: " + source
+		if attempt > 0 {
+			prompt += "\nПредыдущий ответ отклонён: " + problem + ". Напиши реплику по-русски кириллицей."
+		}
+		content, err := structuredChat(ctx, rules, prompt, "translation", map[string]any{"type": "string"}, 0.2, 42+attempt)
+		if err != nil {
+			return "", err
+		}
+		var reply struct{ Translation string }
+		if err = json.Unmarshal([]byte(content), &reply); err != nil {
+			problem = "неверный формат ответа"
+			continue
+		}
+		text := strings.TrimSpace(reply.Translation)
+		if text == "" {
+			problem = "модель вернула пустую строку"
+			continue
+		}
+		if strings.IndexFunc(text, func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
+			problem = "в ответе модели нет кириллицы"
+			continue
+		}
+		return text, nil
+	}
+	return "", fmt.Errorf("GigaChat не перевёл реплику за 3 попытки: %s", problem)
+}
+
 func ask[T any](ctx context.Context, instruction string, input string, field string,
 	arraySchema map[string]any, temperature float64, seed int) ([]T, error) {
-	format := map[string]any{"type": "object", "properties": map[string]any{field: arraySchema},
-		"required": []string{field}, "additionalProperties": false}
 	for retry := 0; retry < 2; retry++ {
-		content, err := postChat(ctx, map[string]any{
-			"model": model, "stream": false, "format": format,
-			"messages": []map[string]string{
-				{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."},
-				{"role": "user", "content": input},
-			},
-			"options": map[string]any{"temperature": temperature, "seed": seed + retry, "num_predict": 512},
-		})
+		content, err := structuredChat(ctx, instruction, input, field, arraySchema, temperature, seed+retry)
 		if err != nil {
 			return nil, err
 		}

@@ -36,7 +36,7 @@ func needed(p *profile, stage string) needs {
 	var n needs
 	if stage == "text" || stage == "render" || stage == "build" {
 		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
-			n |= pakReader
+			return pakReader
 		}
 	}
 	if stage != "pack" {
@@ -57,12 +57,12 @@ func needed(p *profile, stage string) needs {
 			if s.State == "pending_source" {
 				n |= asr
 			}
-			if !s.Translated {
+			if !s.Translated && !s.Official {
 				n |= chat
 			}
 			if stage != "text" {
 				n |= speech
-				if !line.Exact {
+				if !line.Exact && !s.Official {
 					n |= chat
 				}
 			}

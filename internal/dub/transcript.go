@@ -75,7 +75,8 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 		return lineState{}, err
 	}
 	old := p.Progress.Lines[id]
-	if p.needsTranscript(id, source, text, hash, old) {
+	official := p.references.Russian(id, source)
+	if official == "" && p.needsTranscript(id, source, text, hash, old) {
 		fmt.Println("  Распознавание", id)
 		source, err = a.recognize(ctx, wav, p.SourceLanguage)
 		if err != nil {
@@ -91,12 +92,18 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 		if err = p.save(); err != nil {
 			return lineState{}, err
 		}
+		official = p.references.Russian(id, source)
 	}
-	if !translationState(source, text, old).Translated {
-		fmt.Println("  Перевод", id)
-		text, err = translate(ctx, source)
-		if err != nil {
-			return lineState{}, err
+	if !translationState(source, text, official, old).Translated {
+		text = official
+		if text == "" {
+			fmt.Println("  Перевод", id)
+			text, err = translate(ctx, source)
+			if err != nil {
+				return lineState{}, err
+			}
+		} else {
+			fmt.Println("  Официальный субтитр", id)
 		}
 		if err = atomicWrite(path, []byte(text+"\n")); err != nil {
 			return lineState{}, err

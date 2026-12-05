@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 
+	"game-dubbing/internal/dispatch"
+
 	"go.yaml.in/yaml/v3"
 )
 
@@ -49,6 +51,7 @@ type packageSpec struct {
 type lineState struct {
 	State             string `yaml:"state"`
 	Translated        bool   `yaml:"translated"`
+	Official          bool   `yaml:"has_official_subtitle,omitempty"`
 	Input             string `yaml:"input_sha256,omitempty"`
 	Audio             string `yaml:"wav_sha256,omitempty"`
 	Words             string `yaml:"spoken_text_sha256,omitempty"`
@@ -92,9 +95,10 @@ type spec struct {
 }
 type profile struct {
 	spec
-	root     string
-	document yaml.Node
-	voices   map[string]characterFiles
+	root       string
+	document   yaml.Node
+	voices     map[string]characterFiles
+	references dispatch.References
 }
 
 func localPath(s string) bool {
@@ -260,7 +264,21 @@ func readProfile(root, stage string) (*profile, error) {
 	if err = p.validate(stage); err != nil {
 		return nil, err
 	}
+	if stage != "subtitles" {
+		if err = p.loadSubtitles(); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
+}
+
+func (p *profile) loadSubtitles() error {
+	if p.Subtitles == nil {
+		return nil
+	}
+	refs, err := dispatch.ReadReferences(p.file("subtitles", ""), p.Subtitles.Episodes)
+	p.references = refs
+	return err
 }
 func (p *profile) file(dir, name string) string {
 	return filepath.Join(p.root, dir, filepath.FromSlash(name))

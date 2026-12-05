@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"game-dubbing/internal/dispatch"
 	"maps"
 	"math"
 	"os"
@@ -13,7 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
+
+	"game-dubbing/internal/dispatch"
 
 	"github.com/spf13/pflag"
 )
@@ -139,17 +139,18 @@ func readTextFile(path string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
-func translationState(english, text string, old lineState) lineState {
+func translationState(english, text, official string, old lineState) lineState {
+	s := lineState{State: "pending_translation", Official: official != ""}
 	if text == "" {
-		return lineState{State: "pending_translation"}
+		return s
 	}
-	s := lineState{Translated: true, State: "pending_dub"}
 	if old.GeneratedText != "" && old.GeneratedText == signature(text) {
 		s.GeneratedText, s.TranslationSource = old.GeneratedText, old.TranslationSource
-		if s.TranslationSource != signature(english) {
-			s.Translated, s.State = false, "pending_translation"
+		if s.TranslationSource != signature(english) || s.Official && text != official {
+			return s
 		}
 	}
+	s.Translated, s.State = true, "pending_dub"
 	return s
 }
 
@@ -162,7 +163,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	if err != nil {
 		return lineState{State: "blocked", Problem: err.Error(), GeneratedText: old.GeneratedText, TranslationSource: old.TranslationSource}
 	}
-	s := translationState(english, text, old)
+	s := translationState(english, text, p.references.Russian(l.ID, english), old)
 	c := p.Characters[l.Character]
 	original, err := fileDigest(p.file(p.Paths.Original, l.ID+".wav"))
 	if err != nil {
@@ -173,7 +174,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	if t, ok := p.Progress.Transcripts[l.ID]; ok && english != "" && t.Text != signature(english) {
 		delete(p.Progress.Transcripts, l.ID)
 	}
-	if p.needsTranscript(l.ID, english, text, original, old) {
+	if !s.Official && p.needsTranscript(l.ID, english, text, original, old) {
 		s.State = "pending_source"
 		if s.GeneratedText != "" {
 			s.Translated = false
@@ -188,6 +189,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		s.Input, s.Audio, s.Words = old.Input, old.Audio, old.Words
 		return s
 	}
+	l.Exact = l.Exact || s.Official
 	s.Input = signature("vosk-0.9/openvoice-v2/2", model, encoderSHA, l, english, text, original, voice.referenceHash, voice.fingerprintHash, c.Speaker)
 	if old.Input != s.Input || old.Audio == "" || old.Words == "" {
 		return s
@@ -231,19 +233,6 @@ func (p *profile) sourceText(id string) (string, error) {
 	return text, err
 }
 
-func translate(ctx context.Context, english string) (string, error) {
-	rules := "Переведи игровую реплику на естественный русский язык. Сохрани смысл и интонацию. Верни одну строку перевода в массиве translation, без пояснений."
-	arr := map[string]any{"type": "array", "minItems": 1, "maxItems": 1, "items": map[string]string{"type": "string"}}
-	result, err := ask[string](ctx, rules, english, "translation", arr, 0.2, 42)
-	if err != nil {
-		return "", err
-	}
-	if len(result) != 1 || strings.IndexFunc(result[0], func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
-		return "", errors.New("не получен русский перевод от GigaChat")
-	}
-	return strings.TrimSpace(result[0]), nil
-}
-
 func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (lineState, error) {
 	english, err := p.sourceText(l.ID)
 	if err != nil {
@@ -261,7 +250,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 		return lineState{}, fmt.Errorf("не подготовлен голос %s", l.Character)
 	}
 	r.speaker = p.Characters[l.Character].Speaker
-	o := options{text: text, english: english, exactText: l.Exact, reference: p.file(p.Paths.Original, l.ID+".wav"), output: p.file(p.Paths.Translate, l.ID+".wav")}
+	o := options{text: text, english: english, exactText: l.Exact || p.references.Russian(l.ID, english) != "", reference: p.file(p.Paths.Original, l.ID+".wav"), output: p.file(p.Paths.Translate, l.ID+".wav")}
 	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
 		return lineState{}, err
 	}
@@ -305,6 +294,10 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 	if stage == "subtitles" {
 		return p.importSubtitles(ctx, steam, p.Subtitles.Episodes)
 	}
+	if stage == missingSubtitleStage {
+		_, err := p.importMissingSubtitles(ctx, steam)
+		return err
+	}
 	p.inspect()
 	if stage == "status" {
 		p.report()
@@ -322,14 +315,15 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 
 func (p *profile) processStages(ctx context.Context, stage, steam string) error {
 	if stage == "text" || stage == "render" || stage == "build" {
-		missing, err := p.missingSubtitles()
+		imported, err := p.importMissingSubtitles(ctx, steam)
 		if err != nil {
 			return err
 		}
-		if len(missing) > 0 {
-			if err := p.importSubtitles(ctx, steam, missing); err != nil {
+		if imported {
+			if err := p.loadSubtitles(); err != nil {
 				return err
 			}
+			p.inspect()
 		}
 	}
 	if stage != "pack" {
@@ -444,4 +438,15 @@ func (p *profile) missingSubtitles() ([]int, error) {
 		}
 	}
 	return missing, nil
+}
+
+const missingSubtitleStage = "missing-subtitles"
+
+func (p *profile) importMissingSubtitles(ctx context.Context, steam string) (bool, error) {
+	missing, err := p.missingSubtitles()
+	if err != nil || len(missing) == 0 {
+		return false, err
+	}
+	err = p.importSubtitles(ctx, steam, missing)
+	return err == nil, err
 }

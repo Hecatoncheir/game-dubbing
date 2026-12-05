@@ -102,7 +102,7 @@ type dashboard struct {
 	loading             bool
 	notice              string
 	failed              bool
-	verifyInstall       needs
+	recheckNeeds        needs
 	steps               []installStep
 }
 
@@ -165,6 +165,9 @@ func (m *dashboard) requirements(stage string) needs {
 			n |= needed(g.profile, "build")
 		}
 	}
+	if n&pakReader != 0 {
+		return pakReader
+	}
 	return n
 }
 
@@ -192,11 +195,29 @@ func (m *dashboard) start() tea.Cmd {
 		return nil
 	}
 	s := m.availableStages()[m.stage]
-	if missing := m.env.missing(m.requirements(s.id)); len(missing) > 0 {
+	scope := m.requirements(s.id)
+	if missing := m.env.missing(scope); len(missing) > 0 {
 		m.offer(missing)
 		return nil
 	}
 	ctx := m.ctx
+	if scope == pakReader && s.id != "subtitles" {
+		m.recheckNeeds = pakReader
+		games := m.games
+		if g := m.current(); g != nil {
+			games = []gameEntry{*g}
+		}
+		return job("Подготовка официальных субтитров", func() error {
+			for _, g := range games {
+				if g.profile != nil && needed(g.profile, s.id) == pakReader {
+					if err := processGame(ctx, g.root, missingSubtitleStage, ""); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+	}
 	if g := m.current(); g != nil {
 		root := g.root
 		return job(g.name+" · "+s.label, func() error { return processGame(ctx, root, s.id, "") })
@@ -228,9 +249,9 @@ func (m *dashboard) open() tea.Cmd {
 	case installPage:
 		steps := m.steps
 		m.page = m.back
-		m.verifyInstall = everything
+		m.recheckNeeds = everything
 		if m.page == stagesPage {
-			m.verifyInstall = m.requirements(m.availableStages()[m.stage].id)
+			m.recheckNeeds = m.requirements(m.availableStages()[m.stage].id)
 		}
 		return job("Подготовка окружения", func() error { return runInstall(m.ctx, steps) })
 	}
@@ -282,23 +303,22 @@ func (m *dashboard) selectAfterRefresh(l library) {
 func (m *dashboard) afterScan(msg library) tea.Cmd {
 	m.selectAfterRefresh(msg)
 	if msg.err != nil {
-		m.verifyInstall = 0
+		m.recheckNeeds = 0
 		m.problem(msg.err)
 		return nil
 	}
-	if scope := m.verifyInstall; scope != 0 {
-		m.verifyInstall = 0
+	if scope := m.recheckNeeds; scope != 0 {
+		m.recheckNeeds = 0
 		if pending := m.env.missing(scope); len(pending) > 0 {
 			var names []string
 			for _, c := range pending {
 				names = append(names, c.name)
 			}
-			m.problem(fmt.Errorf("после установки ещё требуют подготовки: %s", strings.Join(names, ", ")))
+			m.problem(fmt.Errorf("требуют подготовки: %s", strings.Join(names, ", ")))
 		} else if m.page == stagesPage {
 			return m.start()
 		}
 	}
-
 	return nil
 }
 
@@ -312,7 +332,7 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.failed = msg.err != nil
 		m.notice = msg.label + " · готово"
 		if m.failed {
-			m.verifyInstall = 0
+			m.recheckNeeds = 0
 			m.problem(msg.err)
 		}
 		return m, m.scan()

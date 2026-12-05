@@ -48,12 +48,38 @@ func TestConfirmInstallation(t *testing.T) {
 		t.Fatal(m.steps[0].label)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.page != envPage || m.verifyInstall != 0 {
+	if m.page != envPage || m.recheckNeeds != 0 {
 		t.Fatal("отмена должна вернуть к окружению")
 	}
 	m.open()
-	if cmd := m.open(); cmd == nil || m.verifyInstall == 0 {
+	if cmd := m.open(); cmd == nil || m.recheckNeeds == 0 {
 		t.Fatal("подтверждение должно запустить установку с повторной проверкой")
+	}
+}
+
+func TestMenuImportsSubtitlesBeforeCheckingChat(t *testing.T) {
+	dir := t.TempDir()
+	p := &profile{root: dir, spec: spec{
+		Subtitles: &subtitleSpec{Episodes: []int{5}},
+		Lines:     []lineSpec{{ID: "one"}},
+		Progress:  progress{Lines: map[string]lineState{"one": {State: "pending_translation"}}},
+	}}
+	m := &dashboard{page: stagesPage, library: library{
+		games: []gameEntry{{root: dir, profile: p}},
+		env: environment{
+			{"repak", pakReader, true, "repak"},
+			{"GigaChat", chat, false, "gigachat"},
+		},
+	}}
+	if cmd := m.start(); cmd == nil || m.recheckNeeds != pakReader {
+		t.Fatal("меню должно начать с импорта")
+	}
+	if err := atomicWrite(filepath.Join(dir, "subtitles/episode-05.tsv"), []byte("таблица")); err != nil {
+		t.Fatal(err)
+	}
+	p.Progress.Lines["one"] = lineState{State: "pending_translation", Official: true}
+	if cmd := m.afterScan(m.library); cmd == nil || m.page != stagesPage || m.recheckNeeds != 0 {
+		t.Fatal("меню должно продолжить сборку без установки GigaChat")
 	}
 }
 

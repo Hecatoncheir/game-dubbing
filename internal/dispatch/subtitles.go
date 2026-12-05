@@ -206,6 +206,82 @@ func episodeRows(ctx context.Context, root string, episode int, catalogs map[str
 	return rows, nil
 }
 
+func tableRows(data []byte) ([][]string, error) {
+	r := csv.NewReader(bytes.NewReader(data))
+	r.Comma = '\t'
+	rows, err := r.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 || !slices.Equal(rows[0], fieldNames) {
+		return nil, fmt.Errorf("неизвестные столбцы TSV")
+	}
+	return rows[1:], nil
+}
+
+// Reference связывает официальный субтитр с оригиналом и ID дубля.
+type Reference struct{ Original, Russian string }
+
+type References map[string]Reference
+
+var alternateTake = regexp.MustCompile(`^(.+/cinema-lines/[^/]+/[^/]+)-[0-9a-f]{8}$`)
+
+func (refs References) Russian(id, original string) string {
+	ref, ok := refs[id]
+	if !ok {
+		if take := alternateTake.FindStringSubmatch(id); take != nil {
+			ref = refs[take[1]]
+		}
+	}
+	if original != "" && ref.Original != "" && ref.Original != original {
+		return ""
+	}
+	return ref.Russian
+}
+
+func ReadReferences(dir string, episodes []int) (References, error) {
+	refs := References{}
+	for _, ep := range episodes {
+		episode := fmt.Sprintf("episode-%02d", ep)
+		path := filepath.Join(dir, episode+".tsv")
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue // Этап подготовки текстов импортирует недостающие эпизоды.
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tableRows(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, r := range rows {
+			if strings.TrimSpace(r[9]) == "" {
+				continue
+			}
+			var id string
+			switch r[0] {
+			case "FMOD":
+				id = r[1]
+			case "Sequencer":
+				shot, ok := strings.CutPrefix(r[1], fmt.Sprintf("LS_SDN_EP%02d_SQ", ep))
+				if !ok || r[7] != "1" {
+					continue
+				}
+				id = episode + "/cinema-lines/" + r[2] + "/" + strings.ToLower(shot)
+			default:
+				continue
+			}
+			sub := Reference{strings.TrimSpace(r[8]), strings.TrimSpace(r[9])}
+			if old, ok := refs[id]; ok && old != sub {
+				sub = Reference{}
+			}
+			refs[id] = sub
+		}
+	}
+	return refs, nil
+}
+
 // Сохраняет ручные привязки и добавляет только отсутствующие строки.
 // Повторный запуск оставляет готовую таблицу побайтно прежней.
 func mergeTable(path string, rows []row) (int, error) {
@@ -221,16 +297,11 @@ func mergeTable(path string, rows []row) (int, error) {
 		return 0, err
 	}
 	if err == nil {
-		cr := csv.NewReader(bytes.NewReader(existing))
-		cr.Comma = '\t'
-		records, e := cr.ReadAll()
+		records, e := tableRows(existing)
 		if e != nil {
-			return 0, e
+			return 0, fmt.Errorf("%s: %w", path, e)
 		}
-		if len(records) == 0 || !slices.Equal(records[0], fieldNames) {
-			return 0, fmt.Errorf("%s: неизвестные столбцы TSV", path)
-		}
-		for _, v := range records[1:] {
+		for _, v := range records {
 			seen[id(v)] = true
 		}
 		buf.Write(existing)

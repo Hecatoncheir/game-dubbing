@@ -54,7 +54,7 @@ func TestTranslationAfterOriginalEdit(t *testing.T) {
 		{"Goodbye", "Пока!", true, false},
 		{"Goodbye", "", false, false},
 	} {
-		s := translationState(tc.original, tc.translation, old)
+		s := translationState(tc.original, tc.translation, "", old)
 		if s.Translated != tc.ready || (s.GeneratedText != "") != tc.automatic {
 			t.Errorf("%q, %q: неожиданное состояние %+v", tc.original, tc.translation, s)
 		}
