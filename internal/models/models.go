@@ -162,7 +162,7 @@ func Root() (string, error) {
 }
 
 func Speech(ctx context.Context, encoderOnly bool) (string, error) {
-	bundles := []bundle{runtimeBundle, encoderBundle}
+	bundles := []bundle{runtimeFor(ctx), encoderBundle}
 	if !encoderOnly {
 		bundles = append(bundles, voskBundle, converterBundle, watermarkBundle)
 	}
@@ -170,7 +170,7 @@ func Speech(ctx context.Context, encoderOnly bool) (string, error) {
 }
 
 func Vosk(ctx context.Context) (string, error) {
-	return speechBundles(ctx, runtimeBundle, voskBundle)
+	return speechBundles(ctx, runtimeFor(ctx), voskBundle)
 }
 
 func speechBundles(ctx context.Context, bundles ...bundle) (string, error) {
@@ -180,6 +180,14 @@ func speechBundles(ctx context.Context, bundles ...bundle) (string, error) {
 	root, err := Root()
 	if err != nil {
 		return "", err
+	}
+	if DeviceFrom(ctx) == GPU {
+		if !CUDAInstalled() {
+			return "", fmt.Errorf("%w: для озвучки на GPU установите библиотеки CUDA 13 или выберите CPU", ErrDeviceUnavailable)
+		}
+		if !libraryAvailable(cudnnLib) {
+			bundles = append(bundles, cudnnBundle)
+		}
 	}
 	for _, b := range bundles {
 		if err := prepare(ctx, root, b); err != nil {

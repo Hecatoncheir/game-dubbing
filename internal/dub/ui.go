@@ -12,6 +12,7 @@ import (
 
 	"game-dubbing/internal/activity"
 	"game-dubbing/internal/dispatch"
+	"game-dubbing/internal/models"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 )
@@ -101,7 +102,8 @@ const (
 )
 
 type dashboard struct {
-	ctx context.Context
+	ctx    context.Context
+	device models.Device
 	library
 	page, back          screen
 	game, stage, scroll int
@@ -129,7 +131,7 @@ func runUI(ctx context.Context) error {
 		return fmt.Errorf("для меню нужен интерактивный терминал. Используйте doctor для проверки или build для сборки всех игр")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	m := &dashboard{ctx: ctx, loading: true}
+	m := &dashboard{ctx: ctx, device: models.DeviceFrom(ctx), loading: true}
 	defer func() {
 		cancel()
 		// Дожидаемся завершения запущенного nvidia-smi перед выходом из меню.
@@ -156,7 +158,7 @@ func runUI(ctx context.Context) error {
 func (m *dashboard) Init() tea.Cmd { return tea.Batch(m.scan(), m.measureResources()) }
 func (m *dashboard) scan() tea.Cmd {
 	m.loading = true
-	ctx := m.ctx
+	ctx := models.WithDevice(m.ctx, m.device)
 	return func() tea.Msg { return scanLibrary(ctx) }
 }
 
@@ -438,6 +440,16 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.page = gamesPage
 			}
 			m.scroll = 0
+		case "g", "G", "п", "П":
+			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+				if m.device == models.GPU {
+					m.device = models.CPU
+				} else {
+					m.device = models.GPU
+				}
+				m.notice, m.failed = "", false
+				return m, m.scan()
+			}
 		case "r", "к":
 			if !m.loading && m.page != installPage {
 				m.notice = ""
@@ -472,7 +484,7 @@ func doctor(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Готовность окружения")
+	fmt.Printf("Готовность окружения · %s\n", models.DeviceFrom(ctx))
 	printEnvironment(os.Stdout, env)
 	if n := len(env.missing(everything)); n != 0 {
 		return fmt.Errorf("требуют подготовки: %d. Откройте меню и выберите «Окружение»", n)
@@ -489,6 +501,9 @@ const cliHelp = `Русская озвучка игр
   go run main.go game Games/Dispatch --stage status
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
+
+Перед командой можно указать --device gpu (по умолчанию) или --device cpu.
+В меню клавиша G переключает устройство для последующих операций.
 
 Этапы команды game: status, subtitles, characters, text, adapt, render, pack, build.
 Сборка программы: go build

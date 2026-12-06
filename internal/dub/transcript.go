@@ -36,10 +36,19 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 		return "", err
 	}
 	prefix := filepath.Join(dir, "transcript")
-	cmd := exec.CommandContext(ctx, a.binary, "-m", a.weights, "-f", input, "-l", lang, "-ng", "-np", "-nt", "-otxt", "-of", prefix)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	args := []string{"-m", a.weights, "-f", input, "-l", lang, "-nt", "-otxt", "-of", prefix}
+	device := models.DeviceFrom(ctx)
+	if device == models.CPU {
+		args = append(args, "-ng", "-np")
+	}
+	out, err := exec.CommandContext(ctx, a.binary, args...).CombinedOutput()
+	if err != nil {
 		return "", fmt.Errorf("распознавание %s: %w\n%s", wav, err, out)
 	}
+	if device == models.GPU && !strings.Contains(string(out), "using CUDA") {
+		return "", fmt.Errorf("%w: Whisper не подтвердил запуск на CUDA, проверьте драйвер или выберите CPU", models.ErrDeviceUnavailable)
+	}
+	activity.Printf(ctx, "Whisper · %s\n", device)
 	text, err := readTextFile(prefix + ".txt")
 	if err != nil {
 		return "", err

@@ -24,6 +24,10 @@ func Inspect(ctx context.Context) (Status, error) {
 		}
 		return true
 	}
-	_, cli := whisperBinary(root)
-	return Status{Runtime: ready(runtimeBundle), Vosk: ready(voskBundle), Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
+	_, cli := whisperBinary(root, DeviceFrom(ctx))
+	runtimeReady := ready(runtimeFor(ctx))
+	if DeviceFrom(ctx) == GPU && !libraryAvailable(cudnnLib) {
+		runtimeReady = runtimeReady && ready(cudnnBundle)
+	}
+	return Status{Runtime: runtimeReady, Vosk: ready(voskBundle), Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
 }

@@ -24,6 +24,7 @@ type recorder struct {
 	initialized                               bool
 	timingOnly                                bool
 	startErr                                  error
+	releaseCUDNN                              func()
 	frontend                                  *voskText
 	target                                    []float32
 	bert, vosk, encoder, converter, watermark *ort.DynamicAdvancedSession
@@ -41,7 +42,13 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	if err != nil {
 		return err
 	}
-	ort.SetSharedLibraryPath(filepath.Join(root, "runtime", "libonnxruntime.so"))
+	if models.DeviceFrom(ctx) == models.GPU {
+		r.releaseCUDNN, err = models.LoadCUDNN(root)
+		if err != nil {
+			return err
+		}
+	}
+	ort.SetSharedLibraryPath(models.RuntimePath(ctx, root))
 	if err := ort.InitializeEnvironment(); err != nil {
 		return fmt.Errorf("загрузка ONNX Runtime: %w", err)
 	}
@@ -56,6 +63,14 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	}
 	if err := opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableBasic); err != nil {
 		return err
+	}
+	if models.DeviceFrom(ctx) == models.GPU {
+		if err := enableCUDA(opts); err != nil {
+			return fmt.Errorf("%w: не удалось включить ONNX Runtime CUDA для озвучки: %w", models.ErrDeviceUnavailable, err)
+		}
+		activity.Printf(ctx, "Модели речи · GPU (CUDA)\n")
+	} else {
+		activity.Printf(ctx, "Модели речи · CPU\n")
 	}
 	vdir := filepath.Join(root, voskModelDir)
 	odir := filepath.Join(root, "openvoice-v2")
@@ -98,6 +113,22 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	return err
 }
 
+func enableCUDA(opts *ort.SessionOptions) error {
+	cuda, err := ort.NewCUDAProviderOptions()
+	if err != nil {
+		return err
+	}
+	defer cuda.Destroy()
+	if err := cuda.Update(map[string]string{
+		"arena_extend_strategy":        "kSameAsRequested",
+		"cudnn_conv_algo_search":       "HEURISTIC",
+		"cudnn_conv_use_max_workspace": "0",
+	}); err != nil {
+		return err
+	}
+	return opts.AppendExecutionProviderCUDA(cuda)
+}
+
 func (r *recorder) close() {
 	for _, session := range []*ort.DynamicAdvancedSession{r.watermark, r.converter, r.encoder, r.vosk, r.bert} {
 		if session != nil {
@@ -106,6 +137,9 @@ func (r *recorder) close() {
 	}
 	if r.initialized {
 		ort.DestroyEnvironment()
+	}
+	if r.releaseCUDNN != nil {
+		r.releaseCUDNN()
 	}
 }
 

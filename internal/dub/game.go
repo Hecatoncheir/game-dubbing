@@ -17,6 +17,7 @@ import (
 	"game-dubbing/internal/dispatch"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 	"github.com/spf13/pflag"
 )
 
@@ -469,6 +470,9 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 			activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
 			if workErr != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
+				if errors.Is(workErr, models.ErrDeviceUnavailable) {
+					return errors.Join(failures...)
+				}
 				break
 			}
 		}

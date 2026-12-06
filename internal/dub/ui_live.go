@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -186,7 +187,7 @@ func (j *liveJob) tick() tea.Cmd {
 }
 
 func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(context.Context) error) tea.Cmd {
-	ctx, cancel := context.WithCancel(m.ctx)
+	ctx, cancel := context.WithCancel(models.WithDevice(m.ctx, m.device))
 	progress := m.resume
 	if progress == nil {
 		progress = newRunProgress(label, stage, games)

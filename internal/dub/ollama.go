@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 )
 
 const model = "hf.co/ai-sage/GigaChat3.1-10B-A1.8B-GGUF:Q4_K_M"
@@ -21,11 +22,16 @@ var ollama = &http.Client{Timeout: 3 * time.Minute}
 var missingModel = errors.New("модель отсутствует в Ollama")
 
 func ollamaRequest(ctx context.Context, client *http.Client, route string, payload, result any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	method := http.MethodGet
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		method, body = http.MethodPost, bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ollamaURL+route, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, ollamaURL+route, body)
 	if err != nil {
 		return err
 	}
@@ -48,15 +54,45 @@ func ollamaRequest(ctx context.Context, client *http.Client, route string, paylo
 func postChat(ctx context.Context, payload map[string]any) (string, error) {
 	var result struct{ Message struct{ Content string } }
 	err := ollamaRequest(ctx, ollama, "chat", payload, &result)
-	if !errors.Is(err, missingModel) {
-		return result.Message.Content, err
+	if errors.Is(err, missingModel) {
+		activity.Printf(ctx, "Ollama загружает %s\n", model)
+		if err = pullGigaChat(ctx); err != nil {
+			return "", err
+		}
+		err = ollamaRequest(ctx, ollama, "chat", payload, &result)
 	}
-	activity.Printf(ctx, "Ollama загружает %s\n", model)
-	if err = pullGigaChat(ctx); err != nil {
+	if err != nil {
 		return "", err
 	}
-	err = ollamaRequest(ctx, ollama, "chat", payload, &result)
-	return result.Message.Content, err
+	if err := checkOllamaDevice(ctx); err != nil {
+		return "", err
+	}
+	return result.Message.Content, nil
+}
+
+// Ollama может разместить часть модели на CPU даже при запросе GPU.
+func checkOllamaDevice(ctx context.Context) error {
+	var status struct {
+		Models []struct {
+			Name string
+			Size int64
+			VRAM int64 `json:"size_vram"`
+		}
+	}
+	if err := ollamaRequest(ctx, ollama, "ps", nil, &status); err != nil {
+		return fmt.Errorf("%w: проверка устройства Ollama: %w", models.ErrDeviceUnavailable, err)
+	}
+	device := models.DeviceFrom(ctx)
+	for _, loaded := range status.Models {
+		if !strings.EqualFold(loaded.Name, model) || loaded.Size <= 0 {
+			continue
+		}
+		if device == models.CPU && loaded.VRAM == 0 || device == models.GPU && loaded.VRAM >= loaded.Size {
+			return nil
+		}
+		return fmt.Errorf("%w: выбран %s, но Ollama разместила в видеопамяти %.0f%% GigaChat. Проверьте вывод ollama ps и свободную видеопамять", models.ErrDeviceUnavailable, device, 100*float64(loaded.VRAM)/float64(loaded.Size))
+	}
+	return fmt.Errorf("%w: Ollama не подтвердила устройство для %s", models.ErrDeviceUnavailable, model)
 }
 
 func pullGigaChat(ctx context.Context) error {
@@ -76,10 +112,14 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 		prop["enum"] = choices
 	}
 	format := map[string]any{"type": "object", "properties": map[string]any{field: prop}, "required": []string{field}, "additionalProperties": false}
+	layers := -1
+	if models.DeviceFrom(ctx) == models.CPU {
+		layers = 0
+	}
 	return postChat(ctx, map[string]any{
 		"model": model, "stream": false, "format": format,
 		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},
-		"options":  map[string]any{"temperature": 0.2, "seed": seed, "num_predict": 512},
+		"options":  map[string]any{"temperature": 0.2, "seed": seed, "num_predict": 512, "num_gpu": layers},
 	})
 }
 

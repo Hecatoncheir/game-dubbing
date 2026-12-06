@@ -233,7 +233,11 @@ func (m *dashboard) View() string {
 			status = fmt.Sprintf("  ·  нужно подготовить: %d", n)
 		}
 	}
-	rows := []string{line(paint(accent, "Русская озвучка") + paint(muted, status)), rule}
+	device := m.device.String()
+	if m.live == nil && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+		device += " (G сменить)"
+	}
+	rows := []string{line(paint(accent, "Русская озвучка") + " · " + device + paint(muted, status)), rule}
 	body := m.pageLines()
 	scroll := m.scroll
 	if m.showResources {

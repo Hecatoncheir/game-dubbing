@@ -16,6 +16,11 @@ type chatTransport func(*http.Request) (*http.Response, error)
 
 func (f chatTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func loadedModelResponse(vram int) *http.Response {
+	body := fmt.Sprintf(`{"models":[{"name":%q,"size":100,"size_vram":%d}]}`, model, vram)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+}
+
 func TestTranslationRetriesInvalidContent(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -31,6 +36,9 @@ func TestTranslationRetriesInvalidContent(t *testing.T) {
 			original := ollama
 			t.Cleanup(func() { ollama = original })
 			ollama = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/ps" {
+					return loadedModelResponse(100), nil
+				}
 				if i >= len(tc.replies) {
 					return nil, fmt.Errorf("лишний запрос")
 				}

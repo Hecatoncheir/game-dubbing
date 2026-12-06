@@ -222,17 +222,32 @@ func environmentStatus(ctx context.Context) (environment, error) {
 		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
 		{"ffprobe", speech | timing, onPath("ffprobe"), "ffmpeg"},
 		{"Rubber Band", speech, onPath("rubberband"), "rubberband"},
-		{"ONNX Runtime", voices | speech | timing, s.Runtime, "encoder"},
+		{"ONNX Runtime · " + models.DeviceFrom(ctx).String(), voices | speech | timing, s.Runtime, "encoder"},
 		{"OpenVoice V2 · отпечатки", voices | speech, s.Encoder, "encoder"},
 		{"OpenVoice V2 · перенос тембра", speech, s.Converter && s.Watermark, "speech"},
 		{"Vosk-TTS", speech | timing, s.Vosk, "vosk"},
 		{"Whisper · модель", asr, s.WhisperModel, "whisper"},
-		{"whisper-cli", asr, s.WhisperCLI, "whisper"},
+		{"whisper-cli · " + models.DeviceFrom(ctx).String(), asr, s.WhisperCLI, "whisper"},
 		{"Ollama · локальный сервер", chat, online, "serve"},
 		{"GigaChat · модель в Ollama", chat, hasModel, "pull"},
 	}
+	if models.DeviceFrom(ctx) == models.GPU {
+		native := voices | speech | timing | asr
+		info, gpuErr := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name", "--format=csv,noheader").Output()
+		e = append(e,
+			requirement{"GPU NVIDIA · драйвер", native, gpuErr == nil && len(strings.TrimSpace(string(info))) > 0, "nvidia-driver"},
+			requirement{"Библиотеки CUDA 13", native, models.CUDAInstalled(), "cuda"},
+		)
+		if !s.WhisperCLI {
+			e = append(e, requirement{"Компилятор CUDA · nvcc", asr, onPath("nvcc"), "cuda"})
+		}
+	}
 	if !online && !onPath("ollama") {
-		e = append(e, requirement{"Ollama · программа", chat, false, "ollama"})
+		pkg := "ollama"
+		if models.DeviceFrom(ctx) == models.GPU {
+			pkg = "ollama-cuda"
+		}
+		e = append(e, requirement{"Ollama · программа", chat, false, pkg})
 	}
 	if !s.WhisperCLI {
 		for _, tool := range []struct{ name, pkg string }{{"cmake", "cmake"}, {"cc", "gcc"}, {"c++", "gcc"}} {
@@ -266,6 +281,8 @@ func installPlan(missing environment) ([]installStep, error) {
 	var encoder, full, vosk, whisper, server, giga, repak bool
 	for _, c := range missing {
 		switch c.fix {
+		case "nvidia-driver":
+			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей G в меню")
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
 		case "repak":

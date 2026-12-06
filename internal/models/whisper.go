@@ -1,8 +1,10 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +27,7 @@ func Whisper(ctx context.Context) (binary, weights string, err error) {
 		return "", "", err
 	}
 	weights = filepath.Join(root, whisperWeights)
-	binary, ready := whisperBinary(root)
+	binary, ready := whisperBinary(root, DeviceFrom(ctx))
 	if ready {
 		return binary, weights, nil
 	}
@@ -35,11 +37,14 @@ func Whisper(ctx context.Context) (binary, weights string, err error) {
 	return binary, weights, nil
 }
 
-func whisperBinary(root string) (string, bool) {
-	if path, err := exec.LookPath("whisper-cli"); err == nil {
+func whisperBinary(root string, device Device) (string, bool) {
+	name := "whisper-cli-" + whisperRevision[:10]
+	if device == GPU {
+		name += "-cuda"
+	} else if path, err := exec.LookPath("whisper-cli"); err == nil {
 		return path, true
 	}
-	path := filepath.Join(root, "asr", "whisper-cli-"+whisperRevision[:10])
+	path := filepath.Join(root, "asr", name)
 	info, err := os.Stat(path)
 	return path, err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
 }
@@ -55,11 +60,14 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	activity.Printf(ctx, "Сборка whisper-cli для локального распознавания речи…\n")
+	activity.Printf(ctx, "Сборка whisper-cli для локального распознавания речи · %s\n", DeviceFrom(ctx))
 	steps := [][]string{
 		{"-E", "tar", "xzf", filepath.Join(root, archive)},
 		{"-S", "whisper.cpp-" + whisperRevision, "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_SDL2=OFF"},
 		{"--build", "build", "--config", "Release", "--target", "whisper-cli", "--parallel", "4"},
+	}
+	if DeviceFrom(ctx) == GPU {
+		steps[1] = append(steps[1], "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native")
 	}
 	if _, err := exec.LookPath("make"); err != nil {
 		if _, err := exec.LookPath("ninja"); err == nil {
@@ -72,7 +80,11 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
+		var log bytes.Buffer
+		cmd.Stdout = io.MultiWriter(activity.Stderr(ctx), &log)
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Run(); err != nil {
+			out := log.Bytes()
 			if len(out) > 3000 {
 				out = out[len(out)-3000:]
 			}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 	"github.com/spf13/pflag"
 )
 
@@ -65,7 +66,33 @@ func validatePaths(o options) error {
 	return nil
 }
 
+func deviceArgs(ctx context.Context, args []string) (context.Context, []string, error) {
+	if len(args) == 0 || (args[0] != "--device" && !strings.HasPrefix(args[0], "--device=")) {
+		return ctx, args, nil
+	}
+	name, attached := strings.CutPrefix(args[0], "--device=")
+	args = args[1:]
+	if !attached {
+		if len(args) == 0 {
+			return ctx, nil, errors.New("после --device укажите gpu или cpu")
+		}
+		name, args = args[0], args[1:]
+	}
+	switch strings.ToLower(name) {
+	case "gpu":
+		return models.WithDevice(ctx, models.GPU), args, nil
+	case "cpu":
+		return models.WithDevice(ctx, models.CPU), args, nil
+	default:
+		return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите gpu или cpu", name)
+	}
+}
+
 func Run(ctx context.Context, args []string) error {
+	ctx, args, err := deviceArgs(ctx, args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		if !interactiveTerminal() {
 			fmt.Println("Для пакетной сборки используйте команду build.")
