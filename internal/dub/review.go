@@ -191,10 +191,14 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	t := reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, BaseText: before, Text: text}
 	err = withRAM(ctx, func(ctx context.Context) error {
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
-			r := recorder{}
-			defer r.close()
+			if err := p.indexCorpora(ctx, item.line.Character); err != nil {
+				return err
+			}
+			if err := p.prepareAdapters(ctx); err != nil {
+				return err
+			}
 			var err error
-			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, text, wav, &r, options{delivery: &t.Delivery, forceWhisper: forceWhisper})
+			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, text, wav, options{delivery: &t.Delivery, forceWhisper: forceWhisper})
 			return err
 		})
 	})
@@ -204,7 +208,6 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	t.Text = t.Spoken
 	t.Audio, err = fileDigest(wav)
 	if err != nil {
 		return err

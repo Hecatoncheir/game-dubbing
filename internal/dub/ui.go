@@ -46,6 +46,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 				return library{err: err}
 			}
 			g.name = g.profile.Game
+			g.err = g.profile.indexCorpora(ctx, "")
 		}
 		l.games = append(l.games, g)
 		if ctx.Err() != nil {
@@ -70,7 +71,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 type gameStage struct{ id, label string }
 
 var stages = []gameStage{
-	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"}, {"review", reviewLabel},
+	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"lora", "Подготовить LoRA персонажей"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"}, {"review", reviewLabel},
 }
 
 func (m *dashboard) availableStages() []gameStage {
@@ -588,7 +589,7 @@ const cliHelp = `Русская озвучка игр
 В меню D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV ключ --no-intonation сохраняет исходную подачу дубля, а --whisper включает шёпот.
-Этапы команды game: status, review, subtitles, characters, text, stress, adapt, render, pack, build.
+Этапы команды game: status, review, subtitles, characters, lora, text, stress, adapt, render, pack, build.
 Сборка программы: go build
 `
 

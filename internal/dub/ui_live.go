@@ -20,7 +20,7 @@ const voiceStage = "Голоса"
 const packStage = "Архив"
 const installStage = "Окружение"
 
-var workStages = []string{activity.Subtitles, voiceStage, textStage, accentStage, adaptStage, audioStage, packStage, installStage}
+var workStages = []string{activity.Subtitles, loraStage, voiceStage, textStage, accentStage, adaptStage, audioStage, packStage, installStage}
 
 type workKey struct{ game, stage string }
 type count struct{ done, total int }
@@ -48,6 +48,12 @@ func newRunProgress(label, stage string, games []gameEntry) *runProgress {
 		root := filepath.Clean(g.root)
 		r.names[root] = g.name
 		put := func(stage string, done, total int) { r.plan[workKey{root, stage}] = count{done, total} }
+		if p.needsAdapters(stage) {
+			put(loraStage, len(p.adapters), len(p.Characters))
+		}
+		if stage == "lora" {
+			continue
+		}
 		if p.Subtitles != nil && stage != "characters" && stage != "pack" {
 			missing, _ := p.missingSubtitles()
 			if stage == "subtitles" {

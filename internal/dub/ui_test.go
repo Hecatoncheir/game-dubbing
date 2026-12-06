@@ -34,25 +34,25 @@ func TestRequirementsForStage(t *testing.T) {
 	}
 }
 
-func TestReadingRequiresChatOnlyForUnrenderedUnreadableText(t *testing.T) {
+func TestReadingForVoskOnlyDuringAdaptation(t *testing.T) {
 	v := testReadingFrontend()
-	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{DubText: "texts"}, Lines: []lineSpec{{ID: "one"}}, Progress: progress{Lines: map[string]lineState{}}}}
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{TranslateText: "texts"}, Lines: []lineSpec{{ID: "one", Exact: true}}, Progress: progress{Lines: map[string]lineState{}}}}
 	if err := atomicWrite(p.file("texts", "one.txt"), []byte("Скидка 40%.")); err != nil {
 		t.Fatal(err)
 	}
-	p.Progress.Lines["one"] = lineState{State: "pending_dub", Translated: true, Adapted: true}
+	p.Progress.Lines["one"] = lineState{State: "pending_adaptation", Translated: true}
 	p.needsReading = p.hasUnreadableLine(context.Background(), v)
-	if needed(p, "render")&chat == 0 || needed(p, "text")&chat != 0 {
-		t.Fatal("произношение требуется только для озвучки")
+	if needed(p, "adapt")&chat == 0 || needed(p, "text")&chat != 0 {
+		t.Fatal("не учтено произношение для пробы Vosk")
 	}
 	p.Pronunciations = map[string]string{"40%": "сорок процентов"}
 	if p.hasUnreadableLine(context.Background(), v) {
-		t.Fatal("произношение уже задано в профиле")
+		t.Fatal("произношение уже задано")
 	}
 	p.Pronunciations = nil
-	p.Progress.Lines["one"] = lineState{State: "ready", Translated: true}
-	if p.hasUnreadableLine(context.Background(), v) {
-		t.Fatal("дубль готов")
+	p.Progress.Lines["one"] = lineState{State: "pending_dub", Translated: true, Adapted: true}
+	if p.hasUnreadableLine(context.Background(), v) || needed(p, "render")&chat != 0 {
+		t.Fatal("для синтеза Qwen готового текста не нужен GigaChat")
 	}
 }
 
@@ -88,7 +88,7 @@ func TestMenuImportsSubtitlesBeforeCheckingChat(t *testing.T) {
 		Lines:     []lineSpec{{ID: "one"}},
 		Progress:  progress{Lines: map[string]lineState{"one": {State: "pending_translation"}}},
 	}}
-	m := &dashboard{ctx: context.Background(), page: stagesPage, stage: 2, library: library{
+	m := &dashboard{ctx: context.Background(), page: stagesPage, stage: 3, library: library{
 		games: []gameEntry{{root: dir, profile: p}},
 		env: environment{
 			{"repak", pakReader, true, "repak"},

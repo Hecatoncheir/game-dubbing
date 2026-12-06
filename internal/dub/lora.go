@@ -1,0 +1,402 @@
+package dub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
+)
+
+const loraStage = "LoRA персонажей"
+const minClips = 24
+const maxClips = 96
+const minSeconds = 60
+
+type voiceClip struct {
+	ID, Text, Hash string
+	Seconds        float64
+	Timeline       bool
+}
+type voiceCorpus struct {
+	clips   []voiceClip
+	key     string
+	seconds float64
+}
+type adapterState struct {
+	Input      string
+	Clips      int
+	Seconds    float64
+	AdapterSHA string
+}
+
+func (p *profile) needsAdapters(stage string) bool {
+	return stage == "lora" || (stage == "render" || stage == "build") && p.Progress.Pending > 0
+}
+
+func (p *profile) verifiedClip(c voiceClip) bool {
+	t := p.Progress.Transcripts[c.ID]
+	return c.Text != "" && t.Audio == c.Hash && t.Language == p.SourceLanguage && t.Text == signature(c.Text)
+}
+
+type trainingRow struct {
+	Audio   string  `json:"audio"`
+	Text    string  `json:"text"`
+	Seconds float64 `json:"seconds"`
+}
+
+func enoughClips(count int, seconds float64) bool { return count >= minClips && seconds >= minSeconds }
+
+// Исходники игр обычно PCM. Длительность читаем из заголовка без декодирования всей дорожки.
+func clipDuration(ctx context.Context, path string) (float64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var header [12]byte
+	if _, err = io.ReadFull(f, header[:]); err == nil && string(header[:4]) == "RIFF" && string(header[8:]) == "WAVE" {
+		var rate uint32
+		var chunk [8]byte
+		for {
+			if _, err = io.ReadFull(f, chunk[:]); err != nil {
+				break
+			}
+			size := int64(le.Uint32(chunk[4:]))
+			switch string(chunk[:4]) {
+			case "fmt ":
+				var spec [16]byte
+				if size < 16 {
+					break
+				}
+				if _, err = io.ReadFull(f, spec[:]); err != nil {
+					return 0, err
+				}
+				if tag := le.Uint16(spec[:]); tag == 1 || tag == 3 || tag == 0xfffe {
+					rate = le.Uint32(spec[8:])
+				}
+				size -= 16
+			case "data":
+				if rate > 0 {
+					return float64(size) / float64(rate), nil
+				}
+			}
+			if _, err = f.Seek(size+size%2, io.SeekCurrent); err != nil {
+				break
+			}
+		}
+	}
+	w, err := probe(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	return w.seconds(), nil
+}
+
+func transcriptWords(s string) []string { return contextWords.FindAllString(strings.ToLower(s), -1) }
+
+func matchingTranscript(a, b []string) bool {
+	row := make([]int, len(b)+1)
+	for i := range row {
+		row[i] = i
+	}
+	for i, word := range a {
+		prev := row[0]
+		row[0] = i + 1
+		for j, other := range b {
+			cost := 0
+			if word != other {
+				cost = 1
+			}
+			old := row[j+1]
+			row[j+1] = min(old+1, row[j]+1, prev+cost)
+			prev = old
+		}
+	}
+	return len(a) > 0 && 5*row[len(b)] <= max(len(a), len(b))
+}
+
+func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (voiceClip, error) {
+	path := p.file(p.Paths.Original, l.ID+".wav")
+	hash := p.originalHashes[l.ID]
+	if hash == "" {
+		var err error
+		hash, err = fileDigest(path)
+		if os.IsNotExist(err) {
+			return voiceClip{}, nil
+		}
+		if err != nil {
+			return voiceClip{}, err
+		}
+	}
+	seconds, err := clipDuration(ctx, path)
+	if err != nil {
+		return voiceClip{}, fmt.Errorf("%s: %w", l.ID, err)
+	}
+	if seconds < 1.5 || seconds > 9 {
+		return voiceClip{}, nil
+	}
+	txt, err := p.sourceText(l.ID)
+	if err != nil {
+		return voiceClip{}, err
+	}
+	if txt != "" && len(transcriptWords(txt)) < 3 {
+		return voiceClip{}, nil
+	}
+	return voiceClip{l.ID, txt, hash, seconds, cinematic}, nil
+}
+
+func (p *profile) indexCorpora(ctx context.Context, only string) error {
+	cinematic := map[string]bool{}
+	for _, f := range p.Package.Files {
+		for _, t := range f.Timelines {
+			for _, c := range t.Clips {
+				cinematic[c.Line] = true
+			}
+		}
+	}
+	grouped := map[string][]voiceClip{}
+	for _, l := range p.Lines {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if only != "" && only != l.Character {
+			continue
+		}
+		if l.ID+".wav" == p.Characters[l.Character].Reference {
+			continue
+		}
+		clip, err := p.corpusClip(ctx, l, cinematic[l.ID])
+		if err != nil {
+			return err
+		}
+		if clip.ID != "" {
+			grouped[l.Character] = append(grouped[l.Character], clip)
+		}
+	}
+	p.corpora = map[string]voiceCorpus{}
+	p.adapters = map[string]adapterState{}
+	for name := range p.Characters {
+		if only != "" && only != name {
+			continue
+		}
+		all := grouped[name]
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].Timeline != all[j].Timeline {
+				return !all[i].Timeline
+			}
+			return all[i].ID < all[j].ID
+		})
+		seenAudio := map[string]bool{p.voices[name].referenceHash: true}
+		seenText := map[string]bool{}
+		c := voiceCorpus{}
+		for _, clip := range all {
+			key := strings.Join(transcriptWords(clip.Text), " ")
+			if seenAudio[clip.Hash] || key != "" && seenText[key] {
+				continue
+			}
+			seenAudio[clip.Hash], seenText[key] = true, true
+			c.clips = append(c.clips, clip)
+			c.seconds += clip.Seconds
+		}
+		c.key = signature("qwen3-0.6b-r8-a16-v1", p.SourceLanguage, c.clips)
+		p.corpora[name] = c
+		state, err := p.cachedAdapter(name, c.key)
+		if err != nil {
+			return err
+		}
+		if state.Input != "" {
+			p.adapters[name] = state
+		}
+	}
+	return nil
+}
+
+func (p *profile) adapterDir(name string) string { return p.file(".game-dubbing/lora", name) }
+func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
+	dir := p.adapterDir(name)
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return adapterState{}, err
+	}
+	var s adapterState
+	if json.Unmarshal(data, &s) != nil || s.Input != key {
+		return adapterState{}, nil
+	}
+	if s.AdapterSHA == "" {
+		if enoughClips(s.Clips, s.Seconds) {
+			return adapterState{}, nil
+		}
+		return s, nil
+	}
+	if len(s.AdapterSHA) != 64 || !enoughClips(s.Clips, s.Seconds) {
+		return adapterState{}, nil
+	}
+	h, err := fileDigest(filepath.Join(dir, key+".gguf"))
+	if err != nil && !os.IsNotExist(err) {
+		return adapterState{}, err
+	}
+	if h != s.AdapterSHA {
+		return adapterState{}, nil
+	}
+	return s, nil
+}
+
+func (p *profile) trainingRows(ctx context.Context, c voiceCorpus, tmp string) ([]trainingRow, error) {
+	var rows []trainingRow
+	var asr transcriber
+	seen := map[string]bool{}
+	for _, clip := range c.clips {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		src := p.file(p.Paths.Original, clip.ID+".wav")
+		txt := clip.Text
+		if !p.verifiedClip(clip) {
+			activity.Action(ctx, "Проверка оригинала · "+clip.ID)
+			heard, err := asr.recognize(ctx, src, p.SourceLanguage)
+			if errors.Is(err, errNoSpeech) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if txt != "" && !matchingTranscript(transcriptWords(txt), transcriptWords(heard)) {
+				continue
+			}
+			if txt == "" {
+				txt = heard
+			}
+		}
+		words := transcriptWords(txt)
+		key := strings.Join(words, " ")
+		if len(words) < 3 || seen[key] {
+			continue
+		}
+		audio := filepath.Join(tmp, fmt.Sprintf("clip-%03d.wav", len(rows)))
+		if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", src, "-map", "0:a:0", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", audio); err != nil {
+			return nil, err
+		}
+		rows = append(rows, trainingRow{audio, txt, clip.Seconds})
+		seen[key] = true
+		if len(rows) == maxClips {
+			break
+		}
+	}
+	return rows, nil
+}
+
+func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp string) (string, error) {
+	data, err := json.Marshal(rows)
+	if err != nil {
+		return "", err
+	}
+	manifest := filepath.Join(tmp, "corpus.json")
+	if err = os.WriteFile(manifest, data, 0600); err != nil {
+		return "", err
+	}
+	if p.trainer == nil {
+		p.trainer, err = models.PrepareQwenTrainer(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
+	output := filepath.Join(tmp, "adapter.gguf")
+	if models.QwenTrainGPU(ctx) {
+		ctx = models.WithDevice(ctx, models.GPU)
+	}
+	err = withVRAM(ctx, func(ctx context.Context) error {
+		budget, err := gpuBudget(ctx, 4096*mib, "Обучение LoRA")
+		if err != nil {
+			return err
+		}
+		return p.trainer.Train(ctx, manifest, output, budget)
+	})
+	return output, err
+}
+
+func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus) (adapterState, error) {
+	s := adapterState{Input: c.key, Clips: len(c.clips), Seconds: c.seconds}
+	dir, err := filepath.Abs(p.adapterDir(name))
+	if err != nil {
+		return s, err
+	}
+	if err = os.MkdirAll(dir, 0755); err != nil {
+		return s, err
+	}
+	if enoughClips(s.Clips, s.Seconds) {
+		tmp, err := os.MkdirTemp(dir, ".training-")
+		if err != nil {
+			return s, err
+		}
+		defer os.RemoveAll(tmp)
+		rows, err := p.trainingRows(ctx, c, tmp)
+		if err != nil {
+			return s, err
+		}
+		s.Clips, s.Seconds = len(rows), 0
+		for _, r := range rows {
+			s.Seconds += r.Seconds
+		}
+		if enoughClips(s.Clips, s.Seconds) {
+			activity.Action(ctx, "Обучение LoRA · "+name)
+			path, err := p.trainAdapter(ctx, rows, tmp)
+			if err != nil {
+				return s, err
+			}
+			s.AdapterSHA, err = fileDigest(path)
+			if err != nil {
+				return s, err
+			}
+			if err = ctx.Err(); err != nil {
+				return s, err
+			}
+			if err = os.Rename(path, filepath.Join(dir, c.key+".gguf")); err != nil {
+				return s, err
+			}
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return s, err
+	}
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return s, err
+	}
+	return s, atomicWrite(filepath.Join(dir, "state.json"), raw)
+}
+
+func (p *profile) prepareAdapters(ctx context.Context) error {
+	names := slices.Sorted(maps.Keys(p.corpora))
+	for i, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		activity.Step(ctx, loraStage, i, len(names), name)
+		s, ok := p.adapters[name]
+		if !ok {
+			var err error
+			s, err = p.prepareAdapter(ctx, name, p.corpora[name])
+			if err != nil {
+				return fmt.Errorf("LoRA %s: %w", name, err)
+			}
+			p.adapters[name] = s
+		}
+		mode := "озвучка по образцу"
+		if s.AdapterSHA != "" {
+			mode = "LoRA готова"
+		}
+		activity.Printf(ctx, "%s · %s · %d записей, %.1f с\n", name, mode, s.Clips, s.Seconds)
+		activity.Step(ctx, loraStage, i+1, len(names), "")
+	}
+	return nil
+}

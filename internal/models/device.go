@@ -26,7 +26,7 @@ func (d Device) String() string {
 	}
 }
 
-// В гибридном режиме только Ollama может использовать видеокарту.
+// В гибридном режиме синтез и распознавание выполняются на процессоре.
 func (d Device) Speech() Device {
 	if d == GPU {
 		return GPU

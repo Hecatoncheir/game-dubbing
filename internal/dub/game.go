@@ -75,18 +75,18 @@ func runGame(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
 		f.PrintDefaults()
 	}
-	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, text, stress, adapt, render, pack или build")
+	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, lora, text, stress, adapt, render, pack или build")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|text|stress|adapt|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|lora|text|stress|adapt|render|pack|build]")
 	}
 	switch *stage {
 	case "review":
 		return printReview(ctx, f.Arg(0))
-	case "status", "subtitles", "characters", "text", "stress", "adapt", "render", "pack", "build":
+	case "status", "subtitles", "characters", "lora", "text", "stress", "adapt", "render", "pack", "build":
 	default:
 		return fmt.Errorf("неизвестный этап %q", *stage)
 	}
@@ -191,6 +191,9 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		s.Problem = err.Error()
 		return s
 	}
+	if p.originalHashes != nil {
+		p.originalHashes[l.ID] = original
+	}
 	if t, ok := p.Progress.Transcripts[l.ID]; ok && english != "" && t.Text != signature(english) {
 		delete(p.Progress.Transcripts, l.ID)
 	}
@@ -261,6 +264,7 @@ func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, origin
 	return s, prepared
 }
 
+// Ключ исходников остаётся совместимым с готовыми дублями из предыдущих версий.
 func (p *profile) renderInput(l lineSpec, english, prepared, original string, official bool) string {
 	voice := p.voices[l.Character]
 	l.Exact = l.Exact || official
@@ -273,6 +277,7 @@ func (p *profile) renderInput(l lineSpec, english, prepared, original string, of
 
 func (p *profile) inspect(ctx context.Context) error {
 	p.inspectVoices()
+	p.originalHashes = map[string]string{}
 	lines := make(map[string]lineState, len(p.Lines))
 	for _, l := range p.Lines {
 		if err := ctx.Err(); err != nil {
@@ -300,7 +305,7 @@ func (p *profile) sourceText(id string) (string, error) {
 	return text, err
 }
 
-func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (lineState, error) {
+func (p *profile) renderLine(ctx context.Context, l lineSpec) (lineState, error) {
 	text, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
 	if err != nil {
 		return lineState{}, err
@@ -310,7 +315,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	}
 	output := p.file(p.Paths.Translate, l.ID+".wav")
 	var delivery deliveryMode
-	spoken, speed, err := p.recordTake(ctx, l, text, output, r, options{delivery: &delivery})
+	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery})
 	if err != nil {
 		return lineState{}, err
 	}
@@ -332,28 +337,64 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	return s, nil
 }
 
-func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, r *recorder, o options) (string, float64, error) {
-	r.target = p.voices[l.Character].vector
-	if r.target == nil {
-		return "", 0, fmt.Errorf("не подготовлен голос %s", l.Character)
+func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, o options) (string, float64, error) {
+	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
+		return "", 0, err
 	}
-	r.speaker = p.Characters[l.Character].Speaker
-	speed := 1.0
-	o.maxSpeed, o.text, o.output = &speed, p.spokenText(text), output
+	dir, err := os.MkdirTemp(filepath.Dir(output), ".qwen-")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.RemoveAll(dir)
+	o.text = withoutStress(p.spokenText(text))
 	o.reference = p.file(p.Paths.Original, l.ID+".wav")
-	var err error
+	o.output, o.previous = output, filepath.Join(dir, "voice.wav")
 	o.english, err = p.sourceText(l.ID)
 	if err != nil {
 		return "", 0, err
 	}
-	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker, o.english).load()
-	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
+	state, ok := p.adapters[l.Character]
+	if !ok {
+		return "", 0, fmt.Errorf("не проверен адаптер %s", l.Character)
+	}
+	adapter := ""
+	mode := "по образцу"
+	if state.AdapterSHA != "" {
+		adapter = filepath.Join(p.adapterDir(l.Character), state.Input+".gguf")
+		mode = "LoRA 0,30"
+	}
+	if p.qwen == nil {
+		p.qwen, err = models.PrepareQwen(ctx)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+	if _, err = speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
 		return "", 0, err
 	}
-	if err := render(ctx, o, r); err != nil {
+	duration, err := clipDuration(ctx, o.reference)
+	if err != nil {
 		return "", 0, err
 	}
-	return r.frontend.readingFor(o.text), speed, nil
+	frames := min(1800, max(96, int(duration*25)+64, len([]rune(o.text))*4))
+	activity.Printf(ctx, "Qwen3-TTS · %s · %s\n", l.Character, mode)
+	if err = p.qwen.Synthesize(ctx, p.file(p.Paths.Original, p.Characters[l.Character].Reference), o.text, adapter, o.previous, frames); err != nil {
+		return "", 0, err
+	}
+	raw, err := probe(ctx, o.previous)
+	if err != nil {
+		return "", 0, err
+	}
+	if raw.seconds() >= float64(frames)*0.08 {
+		return "", 0, fmt.Errorf("Qwen3-TTS достигла ограничения длины (%d кадров)", frames)
+	}
+	speed := 1.0
+	o.maxSpeed = &speed
+	// Для готового звука повторный проход через Vosk и OpenVoice не требуется.
+	if err = render(ctx, o, &recorder{}); err != nil {
+		return "", 0, err
+	}
+	return o.text, speed, nil
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
@@ -456,6 +497,14 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 	if stage == "stress" {
 		return p.markPrepared(ctx)
 	}
+	if p.needsAdapters(stage) {
+		if err := p.indexCorpora(ctx, ""); err != nil {
+			return err
+		}
+		if err := p.prepareAdapters(ctx); err != nil || stage == "lora" {
+			return err
+		}
+	}
 	if err := p.prepareVoices(ctx); err != nil || stage == "characters" {
 		return err
 	}
@@ -481,7 +530,7 @@ type lineStep struct {
 }
 
 func (p *profile) processSpeech(ctx context.Context, stage string) error {
-	r := recorder{timingOnly: stage == "adapt"}
+	r := recorder{timingOnly: true}
 	defer r.close()
 	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
 		r.releaseGrowingSessions(ctx)
@@ -489,7 +538,7 @@ func (p *profile) processSpeech(ctx context.Context, stage string) error {
 	}}
 	record := lineStep{audioStage, func(l lineSpec) (lineState, error) {
 		r.releaseGrowingSessions(ctx)
-		return p.renderLine(ctx, l, &r)
+		return p.renderLine(ctx, l)
 	}}
 	if stage == "build" {
 		return p.processLines(ctx, adapt, record)

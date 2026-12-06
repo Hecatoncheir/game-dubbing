@@ -14,6 +14,8 @@ import (
 	"game-dubbing/internal/models"
 )
 
+var errNoSpeech = errors.New("Whisper не обнаружил реплику")
+
 type transcriber struct {
 	binary, weights string
 	initErr         error
@@ -58,7 +60,7 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	}
 	text = strings.Join(strings.Fields(text), " ")
 	if strings.IndexFunc(text, unicode.IsLetter) < 0 || strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
-		return "", errors.New("Whisper не обнаружил реплику")
+		return "", errNoSpeech
 	}
 	return text, nil
 }

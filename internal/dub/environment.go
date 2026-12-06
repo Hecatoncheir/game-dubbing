@@ -19,7 +19,7 @@ import (
 	"game-dubbing/internal/models"
 )
 
-type needs uint8
+type needs uint16
 
 const (
 	voices needs = 1 << iota
@@ -30,7 +30,8 @@ const (
 	pakReader
 	timing
 	accents
-	everything = voices | speech | asr | chat | vorbis | pakReader | timing | accents
+	training
+	everything = voices | speech | asr | chat | vorbis | pakReader | timing | accents | training
 )
 
 func needed(p *profile, stage string) needs {
@@ -47,6 +48,22 @@ func needed(p *profile, stage string) needs {
 	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
 			return pakReader
+		}
+	}
+	if p.needsAdapters(stage) {
+		for name, c := range p.corpora {
+			if _, ok := p.adapters[name]; !ok && enoughClips(len(c.clips), c.seconds) {
+				n |= training
+				for _, clip := range c.clips {
+					if !p.verifiedClip(clip) {
+						n |= asr
+						break
+					}
+				}
+			}
+		}
+		if stage == "lora" {
+			return n
 		}
 	}
 	if stage != "pack" {
@@ -97,7 +114,7 @@ func needed(p *profile, stage string) needs {
 			}
 		}
 	}
-	if n&(speech|timing) != 0 && p.needsReading {
+	if n&timing != 0 && p.needsReading {
 		n |= chat
 	}
 	return n
@@ -124,13 +141,13 @@ func (p *profile) canTryOfficial(id string, s lineState) bool {
 
 // При недоступном GigaChat меню проверяет словарь лишь для игр с оставшейся озвучкой.
 func checkReadingNeeds(ctx context.Context, games []gameEntry, env environment) error {
-	if len(env.missing(chat)) == 0 || len(env.missing(speech)) != 0 {
+	if len(env.missing(chat)) == 0 || len(env.missing(timing)) != 0 {
 		return nil
 	}
 	var frontend *voskText
 	for _, game := range games {
 		p := game.profile
-		if p == nil || needed(p, "build")&(chat|speech) != speech {
+		if p == nil || needed(p, "build")&(chat|timing) != timing {
 			continue
 		}
 		if frontend == nil {
@@ -154,14 +171,10 @@ func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if state.State == "ready" || state.State == "blocked" {
+		if state.Adapted || state.State == "ready" || state.State == "blocked" {
 			continue
 		}
-		dir := p.Paths.TranslateText
-		if state.Adapted {
-			dir = p.Paths.DubText
-		}
-		text, _ := readTextFile(p.file(dir, line.ID+".txt"))
+		text, _ := readTextFile(p.file(p.Paths.TranslateText, line.ID+".txt"))
 		if text == "" && state.Official {
 			source, _ := p.sourceText(line.ID)
 			text = p.references.Russian(line.ID, source)
@@ -170,12 +183,6 @@ func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
 			continue
 		}
 		text = p.spokenText(text)
-		if state.Adapted {
-			source, _ := p.sourceText(line.ID)
-			if p.preview(line.ID, text, state.AdaptSource, p.Characters[line.Character].Speaker, source).load() != nil {
-				continue
-			}
-		}
 		if _, err := v.encode(text); err != nil && len(v.unreadableParts(text)) > 0 {
 			return true
 		}
@@ -241,18 +248,21 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	}
 	ffmpegReady := ffmpegErr == nil
 	conf := string(cfg)
+	qwen, trainer := models.QwenStatus(ctx)
 	e := environment{
-		{"Linux x86-64", voices | speech | timing | accents, platform, "platform"},
-		{"FFmpeg", voices | speech | asr | vorbis, ffmpegReady, "ffmpeg"},
+		{"Qwen3-TTS 0.6B Base и llama-tts", speech, qwen, "qwen"},
+		{"Обучение LoRA · PyTorch", training, trainer, "trainer"},
+		{"uv · установка средств обучения", training, trainer || onPath("uv"), "uv"},
+		{"Linux x86-64", voices | speech | timing | accents | training, platform, "platform"},
+		{"FFmpeg", voices | speech | asr | vorbis | training, ffmpegReady, "ffmpeg"},
 		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
 		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
 		{"ffprobe", speech | timing, onPath("ffprobe"), "ffmpeg"},
 		{"Rubber Band", speech, onPath("rubberband"), "rubberband"},
-		{"ONNX Runtime · " + models.DeviceFrom(ctx).Speech().String(), voices | speech | timing, s.Runtime, "encoder"},
-		{"OpenVoice V2 · отпечатки", voices | speech, s.Encoder, "encoder"},
-		{"OpenVoice V2 · перенос тембра", speech, s.Converter && s.Watermark, "speech"},
-		{"Vosk-TTS", speech | timing, s.Vosk, "vosk"},
-		{"RUAccent · ударения", speech | timing | accents, s.RUAccent, "accent"},
+		{"ONNX Runtime · " + models.DeviceFrom(ctx).Speech().String(), voices | timing, s.Runtime, "encoder"},
+		{"OpenVoice V2 · отпечатки", voices, s.Encoder, "encoder"},
+		{"Vosk-TTS", timing, s.Vosk, "vosk"},
+		{"RUAccent · ударения", timing | accents, s.RUAccent, "accent"},
 		{"Словарь Vosk и ONNX Runtime для ударений", accents, s.AccentRuntime && s.AccentDictionary, "accent"},
 		{"Whisper · модель", asr, s.WhisperModel, "whisper"},
 		{"whisper-cli · " + models.DeviceFrom(ctx).Speech().String(), asr, s.WhisperCLI, "whisper"},
@@ -263,7 +273,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 		native := voices | speech | timing | asr
 		info, gpuErr := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name", "--format=csv,noheader").Output()
 		e = append(e,
-			requirement{"GPU NVIDIA · драйвер", native, gpuErr == nil && len(strings.TrimSpace(string(info))) > 0, "nvidia-driver"},
+			requirement{"GPU NVIDIA · драйвер", native | training, gpuErr == nil && len(strings.TrimSpace(string(info))) > 0, "nvidia-driver"},
 			requirement{"Библиотеки CUDA 13", native, models.CUDAInstalled(), "cuda"},
 		)
 		if !s.WhisperCLI {
@@ -306,13 +316,17 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, vosk, accent, whisper, server, giga, repak bool
+	var encoder, full, vosk, accent, whisper, server, giga, repak, qwen, trainer bool
 	for _, c := range missing {
 		switch c.fix {
 		case "nvidia-driver":
 			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей D в меню")
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
+		case "qwen":
+			qwen = true
+		case "trainer":
+			trainer = true
 		case "repak":
 			repak = true
 		case "encoder":
@@ -342,6 +356,12 @@ func installPlan(missing environment) ([]installStep, error) {
 			return nil, fmt.Errorf("установите системные пакеты через менеджер дистрибутива и повторите проверку: %s", strings.Join(pkgs, ", "))
 		}
 		steps = append(steps, terminalCommand(append([]string{"sudo", "pacman", "-S", "--needed"}, pkgs...)...))
+	}
+	if qwen {
+		steps = append(steps, installStep{"Подготовить Qwen3-TTS и llama-tts", func(ctx context.Context) error { _, err := models.PrepareQwen(ctx); return err }})
+	}
+	if trainer {
+		steps = append(steps, installStep{"Подготовить средства обучения LoRA", func(ctx context.Context) error { _, err := models.PrepareQwenTrainer(ctx); return err }})
 	}
 	if repak {
 		steps = append(steps, installStep{"Скачать repak 0.2.3 для чтения архивов Dispatch", dispatch.InstallRepak})

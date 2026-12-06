@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"game-dubbing/internal/dispatch"
+	"game-dubbing/internal/models"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -113,11 +114,16 @@ type spec struct {
 }
 type profile struct {
 	spec
-	root         string
-	document     yaml.Node
-	voices       map[string]characterFiles
-	references   dispatch.References
-	needsReading bool
+	root           string
+	document       yaml.Node
+	voices         map[string]characterFiles
+	references     dispatch.References
+	needsReading   bool
+	originalHashes map[string]string
+	corpora        map[string]voiceCorpus
+	adapters       map[string]adapterState
+	trainer        *models.QwenTrainer
+	qwen           *models.QwenRuntime
 }
 
 func localPath(s string) bool {
@@ -197,7 +203,7 @@ func (p *profile) validate(stage string) error {
 		}
 		ids[l.ID] = true
 	}
-	if stage == "characters" || stage == "status" && len(p.Lines) == 0 && p.Package.Tree == "" {
+	if stage == "characters" || stage == "lora" || stage == "status" && len(p.Lines) == 0 && p.Package.Tree == "" {
 		return nil
 	}
 	if p.Package.Tree != "" {
