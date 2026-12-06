@@ -43,6 +43,8 @@ func (m *dashboard) listCursor() (*int, int) {
 		return &m.game, len(m.games)
 	case stagesPage:
 		return &m.stage, max(0, len(m.availableStages())-1)
+	case folderPage:
+		return &m.folder.index, len(m.folder.tree.dirs[m.folder.dir].children)
 	case reviewPage:
 		if m.review != nil {
 			return &m.review.index, max(0, len(m.review.rows)-1)

@@ -29,7 +29,7 @@ func TestAdapterCorpusAndFallback(t *testing.T) {
 		p.Lines = append(p.Lines, lineSpec{ID: id, Character: "hero"})
 	}
 	ctx := context.Background()
-	if err := p.indexCorpora(ctx, ""); err != nil {
+	if err := p.indexCorpora(ctx); err != nil {
 		t.Fatal(err)
 	}
 	c := p.corpora["hero"]
@@ -46,7 +46,7 @@ func TestAdapterCorpusAndFallback(t *testing.T) {
 	if err := atomicWrite(p.file("txt", "d.txt"), []byte("New words here.")); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.indexCorpora(ctx, ""); err != nil {
+	if err := p.indexCorpora(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.adapters) != 0 || p.corpora["hero"].key == c.key {

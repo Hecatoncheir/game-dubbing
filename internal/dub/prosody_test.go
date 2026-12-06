@@ -21,6 +21,49 @@ func TestQwenTextPreservesStress(t *testing.T) {
 	}
 }
 
+func TestManualWaterStress(t *testing.T) {
+	v := testReadingFrontend()
+	v.dictionary = map[string]pronunciation{}
+	v.variants = map[string]map[string]pronunciation{}
+	v.addPronunciation("воды", pronunciation{1, "v o1 d y0"})
+	v.addPronunciation("воды", pronunciation{0.9, "v o0 d y1"})
+	for _, ph := range strings.Fields("v o1 o0 d y0 y1") {
+		v.ids[ph] = int64(len(v.ids) + 1)
+	}
+	for _, txt := range []string{"Просили меньше вод+ы!", "Просили меньше водЫ!"} {
+		got, err := v.markStress(context.Background(), txt, nil)
+		if err != nil || got != txt || qwenPrompt(got) != "Просили меньше водЫ!" {
+			t.Fatalf("подготовка %q: %q, %v", txt, got, err)
+		}
+	}
+	encode := func(text string) voskSequence {
+		t.Helper()
+		seq, err := v.encode(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	got, want, other := encode("водЫ"), encode("вод+ы"), encode("в+оды")
+	if !slices.Equal(got.features, want.features) || slices.Equal(got.features, other.features) {
+		t.Fatal("Vosk должен читать ручное ударение на последнем слоге")
+	}
+	for _, token := range []string{"Окна", "ВОДЫ", "АУ", "КамАЗ", "OpenAI"} {
+		if withCapitalStress(token) != token {
+			t.Fatalf("принята ложная метка в %q", token)
+		}
+	}
+}
+
+func TestQwenPromptAccentForms(t *testing.T) {
+	for _, word := range []string{"вод+ы", "вод+Ы", "водЫ", "воды́", "водЫ́", "вод+Ы́"} {
+		const want = "мЕньше водЫ!"
+		if got := qwenPrompt("м+еньше " + word + "!"); got != want || qwenPrompt(got) != want {
+			t.Errorf("%q: получено %q", word, got)
+		}
+	}
+}
+
 func TestQwenPromptFinalPeriod(t *testing.T) {
 	for text, want := range map[string]string{
 		"Гонд+Он.": "гондОн", "Гонд+он": "гондОн",

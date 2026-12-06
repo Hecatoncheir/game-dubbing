@@ -77,7 +77,8 @@ type lineState struct {
 const progressFile = ".game-dubbing/progress.json"
 
 type progress struct {
-	Details                                     string `yaml:"details_file,omitempty" json:"-"`
+	FolderRuns                                  map[string]map[string]string `yaml:"-" json:",omitempty"`
+	Details                                     string                       `yaml:"details_file,omitempty" json:"-"`
 	Total, Translated, Adapted, Dubbed, Pending int
 	TranslationPercent                          float64 `yaml:"translation_percent"`
 	Percent                                     float64
@@ -384,7 +385,7 @@ func (p *profile) save() error {
 	}
 	summary := p.Progress
 	summary.Details = progressFile
-	summary.Lines, summary.Characters, summary.Transcripts = nil, nil, nil
+	summary.Lines, summary.Characters, summary.Transcripts, summary.FolderRuns = nil, nil, nil, nil
 	var next yaml.Node
 	if err := next.Encode(summary); err != nil {
 		return err

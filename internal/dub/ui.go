@@ -46,7 +46,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 				return library{err: err}
 			}
 			g.name = g.profile.Game
-			g.err = g.profile.indexCorpora(ctx, "")
+			g.err = g.profile.indexCorpora(ctx)
 		}
 		l.games = append(l.games, g)
 		if ctx.Err() != nil {
@@ -73,7 +73,15 @@ type gameStage struct{ id, label string }
 var stressAction = gameStage{"stress", "Расставить ударения"}
 
 var stages = []gameStage{
-	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"lora", "Подготовить LoRA персонажей"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"}, {"review", reviewLabel},
+	{"build", "Полная сборка"},
+	{"characters", "Подготовить голоса"},
+	{"lora", "Подготовить LoRA персонажей"},
+	{"text", "Подготовить переводы"},
+	{"adapt", "Подготовить текст для дубляжа"},
+	{"render", "Озвучить реплики"},
+	{folderStage, "Озвучить папку"},
+	{"pack", "Собрать архив"},
+	{"review", reviewLabel},
 	stressAction,
 }
 
@@ -113,6 +121,7 @@ const (
 	reviewLinePage
 	reviewEditPage
 	helpPage
+	folderPage
 )
 
 type dashboard struct {
@@ -132,6 +141,7 @@ type dashboard struct {
 	resume              *runProgress
 	resources           *resourceSample
 	resourceRead        sync.Mutex
+	folder              *folderMenu
 	review              *reviewMenu
 	helpBack            screen
 	waitG               bool
@@ -230,6 +240,10 @@ func (m *dashboard) offer(missing environment) {
 
 func (m *dashboard) start() tea.Cmd {
 	s := m.availableStages()[m.stage]
+	if s.id == folderStage {
+		m.browseFolders()
+		return nil
+	}
 	if s.id == "review" {
 		return m.openReview()
 	}
@@ -286,6 +300,8 @@ func (m *dashboard) open() tea.Cmd {
 		m.page, m.stage, m.scroll = stagesPage, 0, 0
 	case stagesPage:
 		return m.start()
+	case folderPage:
+		return m.openFolder()
 	case envPage:
 		if missing := m.env.missing(everything); len(missing) > 0 {
 			m.offer(missing)
@@ -296,6 +312,8 @@ func (m *dashboard) open() tea.Cmd {
 		m.recheckNeeds = everything
 		if m.page == stagesPage {
 			m.recheckNeeds = m.requirements(m.availableStages()[m.stage].id)
+		} else if m.page == folderPage {
+			m.recheckNeeds = m.folderNeeds()
 		}
 		return m.startLive("Подготовка окружения", "install", nil, func(ctx context.Context) error { return runInstall(ctx, steps) })
 	}
@@ -318,6 +336,9 @@ func (m *dashboard) selectAfterRefresh(l library) {
 	}
 	if all {
 		m.game = len(m.games)
+	}
+	if m.page == folderPage {
+		m.refreshFolders()
 	}
 	if m.page == stagesPage {
 		g := m.current()
@@ -345,6 +366,8 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 				names = append(names, c.name)
 			}
 			m.problem(fmt.Errorf("требуют подготовки: %s", strings.Join(names, ", ")))
+		} else if m.page == folderPage {
+			return m.startFolder()
 		} else if m.page == stagesPage {
 			return m.start()
 		}
@@ -486,7 +509,7 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.page == reviewPage || m.page == reviewLinePage {
 			return m, m.reviewKey(key)
 		}
-		if m.loading && m.resume != nil {
+		if m.loading && (m.resume != nil || m.recheckNeeds != 0) {
 			switch key {
 			case "q", "й", "ctrl+c":
 				return m, tea.Quit
@@ -502,6 +525,8 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "left":
 			if m.page == helpPage {
 				m.page = m.helpBack
+			} else if m.page == folderPage {
+				m.parentFolder()
 			} else if m.page == installPage {
 				m.page = m.back
 			} else {
@@ -540,7 +565,7 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = 0
 			}
 		case "right":
-			if m.page == gamesPage || m.page == stagesPage {
+			if m.page == gamesPage || m.page == stagesPage || (m.page == folderPage && m.folder.index > 0) {
 				return m, m.open()
 			}
 		case "enter":

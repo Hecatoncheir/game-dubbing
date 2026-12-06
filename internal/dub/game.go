@@ -243,7 +243,9 @@ func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, origin
 	if !s.Translated && !s.Official && p.needsTranscript(l.ID, english, original) {
 		s.State = "pending_source"
 	}
-	if !s.Translated {
+	// Ранее озвученный вручную подготовленный TXT может быть единственным переводом.
+	key := p.adaptationKey(l, text, original)
+	if !s.Translated && s.AdaptSource != key {
 		return s, ""
 	}
 	prepared, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
@@ -251,11 +253,11 @@ func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, origin
 		s.State, s.Problem = "blocked", err.Error()
 		return s, ""
 	}
-	key := p.adaptationKey(l, text, original)
 	s.Adapted = prepared != "" && (s.AdaptSource == "" || s.AdaptSource == key)
 	if s.Adapted {
+		s.Translated, s.State = true, "pending_dub"
 		s.AdaptSource = key
-	} else {
+	} else if s.Translated {
 		s.State = "pending_adaptation"
 	}
 	if s.Adapted && p.voices[l.Character].vector != nil {
@@ -306,6 +308,10 @@ func (p *profile) sourceText(id string) (string, error) {
 }
 
 func (p *profile) renderLine(ctx context.Context, l lineSpec) (lineState, error) {
+	return p.renderPreparedLine(ctx, l, p.Progress.Lines[l.ID])
+}
+
+func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineState) (lineState, error) {
 	text, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
 	if err != nil {
 		return lineState{}, err
@@ -313,15 +319,15 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec) (lineState, error)
 	if text == "" {
 		return lineState{}, errors.New("нет подготовленного текста для дубляжа")
 	}
+	s := p.inspectLine(l, old)
+	if s.Input == "" || !s.Adapted || s.State == "blocked" {
+		return s, fmt.Errorf("не удалось подтвердить исходные файлы %s: %s", l.ID, s.Problem)
+	}
 	output := p.file(p.Paths.Translate, l.ID+".wav")
 	var delivery deliveryMode
 	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery})
 	if err != nil {
 		return lineState{}, err
-	}
-	s := p.inspectLine(l, p.Progress.Lines[l.ID])
-	if s.Input == "" {
-		return s, fmt.Errorf("не удалось подтвердить исходные файлы %s", l.ID)
 	}
 	s.Audio, err = fileDigest(output)
 	if err != nil {
@@ -375,7 +381,7 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 		return "", 0, err
 	}
 	frames := min(1800, max(96, int(duration*25)+64, len([]rune(prompt))*4))
-	activity.Printf(ctx, "Qwen3-TTS · %s · %s\n", l.Character, mode)
+	activity.Printf(ctx, "Qwen3-TTS · %s · %s · текст для синтеза: «%s»\n", l.Character, mode, prompt)
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
 	o.previous, err = qwenTake(ctx, dir, frames, func(path string, seed int) error {
 		if _, err := speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
@@ -531,7 +537,7 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 		return p.markPrepared(ctx)
 	}
 	if p.needsAdapters(stage) {
-		if err := p.indexCorpora(ctx, ""); err != nil {
+		if err := p.indexCorpora(ctx); err != nil {
 			return err
 		}
 		if err := p.prepareAdapters(ctx); err != nil || stage == "lora" {

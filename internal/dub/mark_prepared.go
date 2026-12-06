@@ -12,31 +12,33 @@ const accentVersion = "vosk-0.9/ruaccent-tiny2.1-lexicon-v2"
 func accentSignature(text string) string { return signature(accentVersion, text) }
 
 // Разметке нужны только словари и классификатор омографов.
-func openAccentRecorder(ctx context.Context) (*recorder, error) {
+func (r *recorder) ensureAccents(ctx context.Context) error {
+	if r.initialized {
+		return nil
+	}
 	ctx = models.WithDevice(ctx, models.CPU)
 	root, err := models.Accent(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var r recorder
 	r.frontend, err = loadSpeechText(ctx, root)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ort.SetSharedLibraryPath(models.RuntimePath(ctx, root))
 	if err = ort.InitializeEnvironment(); err != nil {
-		return nil, err
+		return err
 	}
 	r.initialized = true
-	return &r, nil
+	return nil
 }
 
 func (p *profile) markPrepared(ctx context.Context) error {
 	if p.lineCount(accentStage) == p.Progress.Adapted {
 		return nil
 	}
-	r, err := openAccentRecorder(ctx)
-	if err != nil {
+	var r recorder
+	if err := r.ensureAccents(ctx); err != nil {
 		return err
 	}
 	defer r.close()

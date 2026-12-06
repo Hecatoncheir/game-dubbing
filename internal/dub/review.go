@@ -193,8 +193,8 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	wav := filepath.Join(tmp, "take.wav")
 	t := reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, BaseText: before, Text: text}
 	err = withRAM(ctx, func(ctx context.Context) error {
-		r, err := openAccentRecorder(ctx)
-		if err != nil {
+		var r recorder
+		if err := r.ensureAccents(ctx); err != nil {
 			return err
 		}
 		t.Text, err = r.frontend.markStress(ctx, p.spokenText(text), r.chooseStress)

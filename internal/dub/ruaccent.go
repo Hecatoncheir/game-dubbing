@@ -71,23 +71,26 @@ var accentTokens = regexp.MustCompile(`[\p{L}\p{M}\p{N}]+|[^\s\p{Z}\p{C}]`)
 const russianVowels = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 
 var stressSign = regexp.MustCompile(`\+([` + russianVowels + `])`)
-var acuteVowel = regexp.MustCompile(`([` + russianVowels + `])\x{301}`)
-var qwenMarkedWord = regexp.MustCompile(`[А-Яа-яЁё]*\+[` + russianVowels + `][А-Яа-яЁё]*`)
+var acuteVowel = regexp.MustCompile(`\+?([` + russianVowels + `])\x{301}`)
+var qwenWord = regexp.MustCompile(`[А-Яа-яЁё]*\+[` + russianVowels + `][А-Яа-яЁё]*|[А-Яа-яЁё]+`)
 
 func withoutStress(s string) string { return stressSign.ReplaceAllString(s, "$1") }
 
-// Qwen может прочесть надстрочный знак как дополнительный слог. В подсказке
-// используем регистр гласной, а в файле и журнале оставляем обычную разметку.
+// В подсказке Qwen передаём ударение одной прописной гласной.
 func qwenPrompt(text string) string {
 	text = strings.TrimRightFunc(text, unicode.IsSpace)
 	if len(text) > 1 && strings.HasSuffix(text, ".") && !strings.HasSuffix(text, "..") {
 		text = strings.TrimSuffix(text, ".")
 	}
 	text = acuteVowel.ReplaceAllString(text, "+$1")
-	return qwenMarkedWord.ReplaceAllStringFunc(text, func(word string) string {
-		before, after, _ := strings.Cut(strings.ToLower(word), "+")
+	return qwenWord.ReplaceAllStringFunc(text, func(word string) string {
+		marked := withCapitalStress(word)
+		before, after, ok := strings.Cut(marked, "+")
+		if !ok {
+			return word
+		}
 		r, n := utf8.DecodeRuneInString(after)
-		return before + string(unicode.ToUpper(r)) + after[n:]
+		return strings.ToLower(before) + string(unicode.ToUpper(r)) + strings.ToLower(after[n:])
 	})
 }
 

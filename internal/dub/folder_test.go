@@ -1,0 +1,141 @@
+package dub
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func TestFolderMenuRecursiveSelection(t *testing.T) {
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{DubText: "texts/dub"}}}
+	for _, id := range []string{"intro", "act/first", "act/scenes/second", "act/missing", "act-two/first"} {
+		p.Lines = append(p.Lines, lineSpec{ID: id, Character: "hero"})
+	}
+	for _, id := range []string{"intro", "act/first", "act/scenes/second", "act/unknown", "act-two/first", "empty/notes"} {
+		if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte("Да!")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Progress.Characters = map[string]string{"hero": "ready", "other": "pending"}
+	m := &dashboard{ctx: context.Background(), library: library{
+		games: []gameEntry{{name: "Пример", root: p.root, profile: p}},
+		env:   environment{{"GigaChat", chat, false, "pull"}},
+	}, page: stagesPage, width: 80, height: 24}
+	m.stage = slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == folderStage })
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.page != folderPage || m.folder.dir != "." || m.folder.tree.dirs["."].count != 4 {
+		t.Fatal("дерево подготовленных текстов", m.page, m.folder)
+	}
+	key := func(s string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+	key("G")
+	key("l")
+	if m.folder.dir != "empty" || m.open() != nil || m.live != nil {
+		t.Fatal("пустая папка запустила обработку")
+	}
+	key("h")
+	key("g")
+	key("g")
+	key("j")
+	key("l")
+	if m.folder.dir != "act" || !strings.Contains(m.View(), "Озвучить эту папку · реплик: 2") {
+		t.Fatal(m.View())
+	}
+	if got := m.folder.tree.lines(p, m.folder.dir); !slices.Equal(got, p.Lines[1:3]) {
+		t.Fatal("очередь включает другую ветку или реплику без TXT", got)
+	}
+	if n := m.folderNeeds(); n != speech|accents {
+		t.Fatalf("для готовых TXT с готовым голосом запрошены лишние зависимости: %d", n)
+	}
+	key("j")
+	key("l")
+	if m.folder.dir != "act/scenes" || m.folder.index != 0 {
+		t.Fatal(m.folder.dir)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.folder.dir != "act" || m.folder.index != 1 {
+		t.Fatal("ожидался возврат к выбранной подпапке")
+	}
+	key("k")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || m.live == nil || m.live.operation != folderStage || !strings.Contains(m.live.label, "texts/dub/act") {
+		t.Fatal("кнопка не запустила озвучку папки")
+	}
+	m.live.cancel()
+}
+
+func TestFolderRefreshCannotStartParent(t *testing.T) {
+	p, _, _ := reviewFixture(t)
+	m := &dashboard{ctx: context.Background(), library: library{
+		games: []gameEntry{{root: p.root, profile: p}}, env: environment{},
+	}}
+	m.browseFolders()
+	m.openFolder()
+	if m.folder.dir != "s" {
+		t.Fatal(m.folder.dir)
+	}
+	if err := os.Rename(p.file(p.Paths.DubText, "s"), p.file(p.Paths.DubText, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	m.recheckNeeds = speech
+	if cmd := m.afterScan(m.library); cmd != nil || m.live != nil || m.folder.dir != "." || m.recheckNeeds != 0 {
+		t.Fatal("обновление должно отменить запуск исчезнувшей папки")
+	}
+}
+
+func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
+	p, item, _ := reviewFixture(t)
+	id := item.line.ID
+	ctx := context.Background()
+	s := p.Progress.Lines[id]
+	// Предыдущая попытка успела записать эту реплику до остановки.
+	p.Progress.FolderRuns = map[string]map[string]string{"s": {id: signature(s.Input, s.Audio)}}
+	if err := p.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := renderFolder(ctx, p.root, "s"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := readProfile(p.root, "render")
+	if err != nil || len(p.Progress.FolderRuns) != 0 || p.Progress.Lines[id] != s {
+		t.Fatal("не восстановлена контрольная точка", err)
+	}
+	if err := acceptReview(p.root, item, originalChoice); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte(" \n")); err != nil {
+		t.Fatal(err)
+	}
+	err = renderFolder(ctx, p.root, "s")
+	if err == nil || !strings.Contains(err.Error(), "пустой текст") {
+		t.Fatal("новый запуск должен переозвучивать даже готовые реплики", err)
+	}
+	p, err = readProfile(p.root, "render")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wav, err := fileDigest(p.file(p.Paths.Translate, id+".wav")); err != nil || wav != p.Progress.Lines[id].Audio || !p.Progress.Lines[id].UseOriginal {
+		t.Fatal("при ошибке потеряна оригинальная запись", err)
+	}
+}
+
+func TestFolderRejectsRedirectedOutput(t *testing.T) {
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{Translate: "output"}}}
+	base := p.file(p.Paths.Translate, "")
+	if err := os.MkdirAll(filepath.Join(base, "sibling"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sibling", filepath.Join(base, "selected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkOutputFolder("selected/sub/line"); err == nil {
+		t.Fatal("запись прошла бы в соседний каталог")
+	}
+	if err := p.checkOutputFolder("new/sub/line"); err != nil {
+		t.Fatal(err)
+	}
+}

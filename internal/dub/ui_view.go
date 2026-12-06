@@ -175,6 +175,8 @@ func (m *dashboard) pageLines() []string {
 		return []string{paint(accent, "Проверяю профили, программы и модели…")}
 	}
 	switch m.page {
+	case folderPage:
+		return m.folderLines()
 	case helpPage:
 		return strings.Split(ansi.Wrap(strings.Join(vimHelp, "\n"), m.bodyWidth(), " "), "\n")
 	case reviewPage, reviewLinePage, reviewEditPage:
@@ -208,7 +210,7 @@ func (m *dashboard) pageLines() []string {
 		for _, s := range m.steps {
 			rows = append(rows, strings.Split(ansi.Wrap("• "+s.label, m.bodyWidth(), "/"), "\n")...)
 		}
-		if m.back == stagesPage {
+		if m.back == stagesPage || m.back == folderPage {
 			rows = append(rows, "", "После проверки запустится выбранный этап.")
 		}
 		return rows
@@ -305,6 +307,8 @@ func (m *dashboard) View() string {
 		}
 	}
 	switch m.page {
+	case folderPage:
+		keys = "↑↓ выбор · Enter открыть или озвучить · Esc выше"
 	case reviewPage:
 		keys = "↑↓ выбор · Enter реплика · Esc назад"
 	case reviewLinePage:

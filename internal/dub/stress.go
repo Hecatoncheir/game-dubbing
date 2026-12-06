@@ -3,6 +3,7 @@ package dub
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -64,6 +65,18 @@ func (v *voskText) addPronunciation(word string, next pronunciation) {
 
 type stressResolver func(context.Context, string, string, string, map[string]pronunciation) (string, error)
 
+// Внутренняя прописная гласная задаёт ударение вручную. Начальная
+// прописная буква и аббревиатуры сохраняют своё обычное значение.
+var manualStressWord = regexp.MustCompile(`^[А-ЯЁа-яё][а-яё]*([АЕЁИОУЫЭЮЯ])[а-яё]*$`)
+
+func withCapitalStress(word string) string {
+	m := manualStressWord.FindStringSubmatchIndex(word)
+	if m == nil || word == strings.ToUpper(word) {
+		return word
+	}
+	return word[:m[2]] + "+" + word[m[2]:]
+}
+
 // Границы предложения выбираются по исходному тексту, до вставки плюсов.
 func (v *voskText) markStress(ctx context.Context, text string, resolve stressResolver) (string, error) {
 	text = acuteVowel.ReplaceAllString(text, "+$1")
@@ -75,7 +88,7 @@ func (v *voskText) markStress(ctx context.Context, text string, resolve stressRe
 		}
 		token := text[span[0]:span[1]]
 		word := strings.ToLower(token)
-		if strings.ContainsAny(word, "+ё") {
+		if strings.ContainsAny(word, "+ё") || withCapitalStress(token) != token {
 			continue
 		}
 		var marked string

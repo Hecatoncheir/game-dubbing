@@ -51,16 +51,8 @@ func needed(p *profile, stage string) needs {
 		}
 	}
 	if p.needsAdapters(stage) {
-		for name, c := range p.corpora {
-			if _, ok := p.adapters[name]; !ok && enoughClips(len(c.clips), c.seconds) {
-				n |= training
-				for _, clip := range c.clips {
-					if !p.verifiedClip(clip) {
-						n |= asr
-						break
-					}
-				}
-			}
+		for name := range p.corpora {
+			n |= p.adapterNeeds(name)
 		}
 		if stage == "lora" {
 			return n
@@ -118,6 +110,19 @@ func needed(p *profile, stage string) needs {
 		n |= chat
 	}
 	return n
+}
+
+func (p *profile) adapterNeeds(name string) needs {
+	c := p.corpora[name]
+	if _, ok := p.adapters[name]; ok || !enoughClips(len(c.clips), c.seconds) {
+		return 0
+	}
+	for _, clip := range c.clips {
+		if !p.verifiedClip(clip) {
+			return training | asr
+		}
+	}
+	return training
 }
 
 func (p *profile) canTryOfficial(id string, s lineState) bool {

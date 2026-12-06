@@ -155,7 +155,7 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 	return voiceClip{l.ID, txt, hash, seconds, cinematic}, nil
 }
 
-func (p *profile) indexCorpora(ctx context.Context, only string) error {
+func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {
@@ -169,7 +169,7 @@ func (p *profile) indexCorpora(ctx context.Context, only string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if only != "" && only != l.Character {
+		if len(names) > 0 && !slices.Contains(names, l.Character) {
 			continue
 		}
 		if l.ID+".wav" == p.Characters[l.Character].Reference {
@@ -186,7 +186,7 @@ func (p *profile) indexCorpora(ctx context.Context, only string) error {
 	p.corpora = map[string]voiceCorpus{}
 	p.adapters = map[string]adapterState{}
 	for name := range p.Characters {
-		if only != "" && only != name {
+		if len(names) > 0 && !slices.Contains(names, name) {
 			continue
 		}
 		all := grouped[name]

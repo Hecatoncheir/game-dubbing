@@ -150,18 +150,22 @@ func (p *profile) prepareCharacter(ctx context.Context, name string, r *recorder
 func (p *profile) inspectVoices() {
 	p.voices = make(map[string]characterFiles, len(p.Characters))
 	p.Progress.Characters = make(map[string]string, len(p.Characters))
-	for name, c := range p.Characters {
-		files := p.characterFiles(name, c)
-		p.voices[name] = files
-		state := "pending"
-		if files.vector != nil {
-			state = "ready"
-		}
-		if files.err != nil {
-			state = "blocked"
-		}
-		p.Progress.Characters[name] = state
+	for name := range p.Characters {
+		p.inspectVoice(name)
 	}
+}
+
+func (p *profile) inspectVoice(name string) {
+	files := p.characterFiles(name, p.Characters[name])
+	p.voices[name] = files
+	state := "pending"
+	if files.vector != nil {
+		state = "ready"
+	}
+	if files.err != nil {
+		state = "blocked"
+	}
+	p.Progress.Characters[name] = state
 }
 
 func (p *profile) allVoicesReady() bool {

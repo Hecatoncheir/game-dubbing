@@ -145,6 +145,7 @@ func (v *voskText) encode(text string) (voskSequence, error) {
 	phones := []phone{{sound: "^"}}
 	var punct []string
 	var quote int64
+	text = acuteVowel.ReplaceAllString(text, "+$1")
 	for _, s := range textUnits.FindAllString(normalizePunctuation.Replace(strings.TrimSpace(text)), -1) {
 		if strings.TrimSpace(s) == "" {
 			phones = append(phones, phone{" ", punct, quote, len(wordRows)})
@@ -165,7 +166,7 @@ func (v *voskText) encode(text string) (voskSequence, error) {
 			continue
 		}
 		// Словарь хранит произношение целого слова, в том числе слов с дефисом.
-		word := strings.ToLower(s)
+		word := strings.ToLower(withCapitalStress(s))
 		entry := v.dictionary[word]
 		if strings.Contains(word, "+") {
 			plain := strings.ReplaceAll(word, "+", "")
