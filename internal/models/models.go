@@ -46,6 +46,29 @@ var encoderBundle = graph(voiceURL, "tone_ref_encoder.onnx", "3dd4918cab90e1acf7
 var converterBundle = graph(voiceURL, "tone_converter.onnx", "7d7ee834c230037ead5cd6b64d44fcd842fbab5cd4cf6fe3ab381fad763325e9")
 var watermarkBundle = graph("https://huggingface.co/codebucketsolutions/wavmark-onnx/resolve/4eb7998f31a20707bb5b4359c88597ef19468520/", "wavmark_embed.onnx", "2e4921b83236e10215dbcf9ac0d31ee5ebb19219417d62e997ff544e3f586d96")
 
+// Зафиксированная версия RUAccent tiny2.1: классификатор пар «контекст, чтение».
+const accentURL = "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_omograph/tiny2.1/"
+
+var accentBundles = []bundle{
+	{accentURL + "model.onnx", []artifact{{"ruaccent/tiny2.1/model.onnx", "", "2f60ac3391b6ac2500792dc9125414c95767b6b3c49adb8472b7ab6574fe84e8"}}},
+	{accentURL + "tokenizer.json", []artifact{{"ruaccent/tiny2.1/tokenizer.json", "", "d39943ce113bf88db2556a096c7929080b8c6afedfeefa7e3c3c736ac1eb0090"}}},
+}
+
+// Для текстового этапа достаточно конфигурации, произношений и словаря BERT.
+var accentDictionary = func() bundle {
+	b := bundle{url: voskBundle.url}
+	for _, f := range voskBundle.files {
+		if filepath.Ext(f.path) != ".onnx" {
+			b.files = append(b.files, f)
+		}
+	}
+	return b
+}()
+
+func Accent(ctx context.Context) (string, error) {
+	return speechBundles(WithDevice(ctx, CPU), append([]bundle{runtimeBundle, accentDictionary}, accentBundles...)...)
+}
+
 func digest(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -165,12 +188,13 @@ func Speech(ctx context.Context, encoderOnly bool) (string, error) {
 	bundles := []bundle{runtimeFor(ctx), encoderBundle}
 	if !encoderOnly {
 		bundles = append(bundles, voskBundle, converterBundle, watermarkBundle)
+		bundles = append(bundles, accentBundles...)
 	}
 	return speechBundles(ctx, bundles...)
 }
 
 func Vosk(ctx context.Context) (string, error) {
-	return speechBundles(ctx, runtimeFor(ctx), voskBundle)
+	return speechBundles(ctx, append([]bundle{runtimeFor(ctx), voskBundle}, accentBundles...)...)
 }
 
 func speechBundles(ctx context.Context, bundles ...bundle) (string, error) {

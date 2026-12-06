@@ -22,23 +22,23 @@ func TestStressByOccurrence(t *testing.T) {
 			v.ids[ph] = int64(len(v.ids) + 1)
 		}
 	}
-	prompts := fieldReplies(t, "stress", `{"stress":"2"}`, `{"stress":"1"}`)
-	text := "Дверной замок. Старинный Замок."
-	want := "Дверной зам+ок. Старинный З+амок."
-	for i := 0; i < 2; i++ {
-		got, err := v.contextStress(context.Background(), text, "lock; castle")
-		if err != nil || got != want {
-			t.Fatal(got, err)
+	var contexts []string
+	resolve := func(_ context.Context, before, word, after string, _ map[string]pronunciation) (string, error) {
+		contexts = append(contexts, strings.TrimSpace(before+word+after))
+		if strings.Contains(before, "Дверной") {
+			return "зам+ок", nil
 		}
+		return "з+амок", nil
 	}
-	if len(*prompts) != 2 || !strings.Contains((*prompts)[0], "Дверной ⟦замок⟧") || !strings.Contains((*prompts)[1], "Старинный ⟦Замок⟧") {
-		t.Fatal(*prompts)
+	text := "Дверной замок. Старинный Замок. Мастер. Дверной зам+ок."
+	want := "Дверной зам+ок. Старинный З+амок. М+астер. Дверной зам+ок."
+	got, err := v.markStress(context.Background(), text, resolve)
+	if err != nil || got != want || !slices.Equal(contexts, []string{"Дверной замок", "Старинный замок"}) {
+		t.Fatal(got, contexts, err)
 	}
-	for _, text := range []string{"Супер! Ты прирождённый мастер!", "Дверной зам+ок"} {
-		got, err := v.contextStress(context.Background(), text, "")
-		if err != nil || got != text {
-			t.Fatal(got, err)
-		}
+	got, err = v.markStress(context.Background(), got, nil)
+	if err != nil || got != want {
+		t.Fatal(got, err)
 	}
 	lock, err := v.encode("зам+ок")
 	if err != nil {
@@ -54,8 +54,15 @@ func TestStressByOccurrence(t *testing.T) {
 }
 
 func TestStressRejectsInvalidChoice(t *testing.T) {
-	fieldReplies(t, "stress", `{"stress":"0"}`, `{"stress":"произвольный текст"}`)
-	if _, err := chooseStress(context.Background(), "⟦замок⟧", "⟦замок⟧", "", []string{"з+амок", "зам+ок"}); err == nil {
+	v := testReadingFrontend()
+	v.dictionary = map[string]pronunciation{}
+	v.variants = map[string]map[string]pronunciation{}
+	v.addPronunciation("замок", pronunciation{1, "z a1 m o0 k"})
+	v.addPronunciation("замок", pronunciation{1, "z a0 m o1 k"})
+	_, err := v.markStress(context.Background(), "замок", func(context.Context, string, string, string, map[string]pronunciation) (string, error) {
+		return "другое", nil
+	})
+	if err == nil {
 		t.Fatal("принят ответ вне словаря")
 	}
 }
@@ -101,4 +108,22 @@ func TestZipContainsOnlyGameTargets(t *testing.T) {
 		t.Fatal(z.File)
 	}
 
+}
+
+func TestFinalEllipsisHasSeparatePauseFromFollowingComma(t *testing.T) {
+	// Две выраженные паузы в оригинале, одна в переводе. При подсчёте
+	// положения фразы тишина не должна увеличивать долю произнесённых слов.
+	original := phrasing{span{0, 7700}, []span{{3300, 4800}, {5600, 6800}}}
+	dub := phrasing{span{0, 5300}, []span{{3400, 3700}}}
+	english := "Every day you go through the list... and then, you stop."
+	russian := "Ты каждый день читаешь список. А потом молчишь."
+	a, b, ok := finalEllipsisGap(original, dub, english, russian, 1000)
+	if !ok || a != original.pauses[0] || b != dub.pauses[0] {
+		t.Fatal(a, b, ok)
+	}
+	for _, text := range []string{"Ты каждый день читаешь список и потом молчишь.", ""} {
+		if _, _, ok := finalEllipsisGap(original, dub, english, text, 1000); ok {
+			t.Fatal(text)
+		}
+	}
 }

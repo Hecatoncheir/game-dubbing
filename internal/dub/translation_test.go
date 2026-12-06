@@ -37,7 +37,7 @@ func TestTranslationRetriesInvalidContent(t *testing.T) {
 			t.Cleanup(func() { ollama = original })
 			ollama = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
 				if req.URL.Path == "/api/ps" {
-					return loadedModelResponse(100), nil
+					return loadedModelResponse(0), nil
 				}
 				if i >= len(tc.replies) {
 					return nil, fmt.Errorf("лишний запрос")

@@ -3,6 +3,7 @@ package dub
 import (
 	"context"
 	"errors"
+	"game-dubbing/internal/models"
 	"net/http"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestLiveCancellationWaitsForWorker(t *testing.T) {
 		return nil, req.Context().Err()
 	})}
 	cmd := m.startLive("Операция", "text", nil, func(ctx context.Context) error {
-		err := checkOllamaDevice(ctx)
+		err := checkOllamaDevice(ctx, models.CPU)
 		<-finish
 		return err
 	})

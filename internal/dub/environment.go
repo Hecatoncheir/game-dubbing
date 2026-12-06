@@ -29,7 +29,8 @@ const (
 	vorbis
 	pakReader
 	timing
-	everything = voices | speech | asr | chat | vorbis | pakReader | timing
+	accents
+	everything = voices | speech | asr | chat | vorbis | pakReader | timing | accents
 )
 
 func needed(p *profile, stage string) needs {
@@ -37,6 +38,12 @@ func needed(p *profile, stage string) needs {
 		return pakReader
 	}
 	var n needs
+	if stage == "stress" {
+		if p.lineCount(accentStage) < p.Progress.Adapted {
+			return accents
+		}
+		return 0
+	}
 	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
 			return pakReader
@@ -54,6 +61,9 @@ func needed(p *profile, stage string) needs {
 		}
 		for _, line := range p.Lines {
 			s := p.Progress.Lines[line.ID]
+			if stage != "text" && s.Adapted && s.AccentText == "" {
+				n |= accents
+			}
 			if s.State == "ready" || s.State == "blocked" {
 				continue
 			}
@@ -166,9 +176,6 @@ func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
 				continue
 			}
 		}
-		if v.hasAmbiguity(text) {
-			return true
-		}
 		if _, err := v.encode(text); err != nil && len(v.unreadableParts(text)) > 0 {
 			return true
 		}
@@ -235,18 +242,20 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	ffmpegReady := ffmpegErr == nil
 	conf := string(cfg)
 	e := environment{
-		{"Linux x86-64", voices | speech | timing, platform, "platform"},
+		{"Linux x86-64", voices | speech | timing | accents, platform, "platform"},
 		{"FFmpeg", voices | speech | asr | vorbis, ffmpegReady, "ffmpeg"},
 		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
 		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
 		{"ffprobe", speech | timing, onPath("ffprobe"), "ffmpeg"},
 		{"Rubber Band", speech, onPath("rubberband"), "rubberband"},
-		{"ONNX Runtime · " + models.DeviceFrom(ctx).String(), voices | speech | timing, s.Runtime, "encoder"},
+		{"ONNX Runtime · " + models.DeviceFrom(ctx).Speech().String(), voices | speech | timing, s.Runtime, "encoder"},
 		{"OpenVoice V2 · отпечатки", voices | speech, s.Encoder, "encoder"},
 		{"OpenVoice V2 · перенос тембра", speech, s.Converter && s.Watermark, "speech"},
 		{"Vosk-TTS", speech | timing, s.Vosk, "vosk"},
+		{"RUAccent · ударения", speech | timing | accents, s.RUAccent, "accent"},
+		{"Словарь Vosk и ONNX Runtime для ударений", accents, s.AccentRuntime && s.AccentDictionary, "accent"},
 		{"Whisper · модель", asr, s.WhisperModel, "whisper"},
-		{"whisper-cli · " + models.DeviceFrom(ctx).String(), asr, s.WhisperCLI, "whisper"},
+		{"whisper-cli · " + models.DeviceFrom(ctx).Speech().String(), asr, s.WhisperCLI, "whisper"},
 		{"Ollama · локальный сервер", chat, online, "serve"},
 		{"GigaChat · модель в Ollama", chat, hasModel, "pull"},
 	}
@@ -263,7 +272,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	}
 	if !online && !onPath("ollama") {
 		pkg := "ollama"
-		if models.DeviceFrom(ctx) == models.GPU {
+		if models.DeviceFrom(ctx) == models.GPU || (models.DeviceFrom(ctx) == models.Hybrid && onPath("nvidia-smi")) {
 			pkg = "ollama-cuda"
 		}
 		e = append(e, requirement{"Ollama · программа", chat, false, pkg})
@@ -297,11 +306,11 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, vosk, whisper, server, giga, repak bool
+	var encoder, full, vosk, accent, whisper, server, giga, repak bool
 	for _, c := range missing {
 		switch c.fix {
 		case "nvidia-driver":
-			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей G в меню")
+			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей D в меню")
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
 		case "repak":
@@ -310,6 +319,8 @@ func installPlan(missing environment) ([]installStep, error) {
 			encoder = true
 		case "speech":
 			full = true
+		case "accent":
+			accent = true
 		case "vosk":
 			vosk = true
 		case "whisper":
@@ -344,12 +355,15 @@ func installPlan(missing environment) ([]installStep, error) {
 	if encoder || full {
 		label := "Скачать ONNX Runtime и кодировщик голоса OpenVoice V2"
 		if full {
-			label = "Скачать комплект озвучки Vosk-TTS, OpenVoice V2 и ONNX Runtime"
+			label = "Скачать комплект озвучки Vosk-TTS, RUAccent, OpenVoice V2 и ONNX Runtime"
 		}
 		steps = append(steps, installStep{label, func(ctx context.Context) error { _, err := models.Speech(ctx, !full); return err }})
 	}
 	if vosk && !full {
-		steps = append(steps, installStep{"Скачать Vosk-TTS и ONNX Runtime", func(ctx context.Context) error { _, err := models.Vosk(ctx); return err }})
+		steps = append(steps, installStep{"Скачать Vosk-TTS, RUAccent и ONNX Runtime", func(ctx context.Context) error { _, err := models.Vosk(ctx); return err }})
+	}
+	if accent {
+		steps = append(steps, installStep{"Подготовить словарь Vosk и RUAccent для работы на CPU", func(ctx context.Context) error { _, err := models.Accent(ctx); return err }})
 	}
 	if whisper {
 		steps = append(steps, installStep{"Подготовить Whisper и whisper-cli", func(ctx context.Context) error { _, _, err := models.Whisper(ctx); return err }})

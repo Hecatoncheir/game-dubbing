@@ -23,8 +23,8 @@ type voskText struct {
 	vocab      map[string]int64
 	dictionary map[string]pronunciation
 	variants   map[string]map[string]pronunciation
-	stresses   map[[2]string]string
-	readings   map[string]string
+
+	readings map[string]string
 }
 
 func scanFile(path string, consume func(string) error) error {
@@ -92,13 +92,13 @@ func loadVoskText(dir string) (*voskText, error) {
 }
 
 // WordPiece сохраняет регистр; продолжения слова в словаре ruBERT начинаются с ##.
-func (v *voskText) pieces(word string) []int64 {
-	if id, ok := v.vocab[word]; ok {
+func wordPieces(vocab map[string]int64, word string) []int64 {
+	if id, ok := vocab[word]; ok {
 		return []int64{id}
 	}
 	letters := []rune(word)
 	if len(letters) > 100 {
-		return []int64{v.vocab["[UNK]"]}
+		return []int64{vocab["[UNK]"]}
 	}
 	var ids []int64
 	for start := 0; start < len(letters); {
@@ -108,13 +108,13 @@ func (v *voskText) pieces(word string) []int64 {
 			if start > 0 {
 				key = "##" + key
 			}
-			if id, ok := v.vocab[key]; ok {
+			if id, ok := vocab[key]; ok {
 				ids = append(ids, id)
 				break
 			}
 		}
 		if end == start {
-			return []int64{v.vocab["[UNK]"]}
+			return []int64{vocab["[UNK]"]}
 		}
 		start = end
 	}
@@ -153,7 +153,7 @@ func (v *voskText) encode(text string) (voskSequence, error) {
 		row := len(seq.tokens)
 		clean := strings.ReplaceAll(s, "+", "")
 		for _, part := range bertUnits.FindAllString(clean, -1) {
-			seq.tokens = append(seq.tokens, v.pieces(part)...)
+			seq.tokens = append(seq.tokens, wordPieces(v.vocab, part)...)
 		}
 		if s == "\"" {
 			quote = 1 - quote
@@ -167,7 +167,10 @@ func (v *voskText) encode(text string) (voskSequence, error) {
 		word := strings.ToLower(s)
 		entry := v.dictionary[word]
 		if strings.Contains(word, "+") {
-			if explicit, ok := v.variants[strings.ReplaceAll(word, "+", "")][word]; ok {
+			plain := strings.ReplaceAll(word, "+", "")
+			if best := v.dictionary[plain]; markedStress(plain, best.phones) == word {
+				entry = best
+			} else if explicit, ok := v.variants[plain][word]; ok {
 				entry = explicit
 			}
 		}

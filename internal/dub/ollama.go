@@ -16,6 +16,9 @@ import (
 	"game-dubbing/internal/models"
 )
 
+// У закреплённой GigaChat 26 блоков deepseek2 и выходной слой.
+const gigaChatGPULayers = 27
+
 const model = "hf.co/ai-sage/GigaChat3.1-10B-A1.8B-GGUF:Q4_K_M"
 
 var ollama = &http.Client{Timeout: 3 * time.Minute}
@@ -46,12 +49,18 @@ func ollamaRequest(ctx context.Context, client *http.Client, route string, paylo
 		if route == "chat" && resp.StatusCode == http.StatusNotFound && strings.Contains(string(body), model) && strings.Contains(string(body), "not found") {
 			return missingModel
 		}
+		if route == "chat" && resp.StatusCode >= 500 && models.DeviceFrom(ctx) == models.GPU {
+			msg := strings.ToLower(string(body))
+			if strings.Contains(msg, "out of memory") || strings.Contains(msg, "cudaerrormemoryallocation") {
+				return fmt.Errorf("%w: Ollama вернула %s: %s", errVRAM, resp.Status, body)
+			}
+		}
 		return fmt.Errorf("Ollama вернула %s: %s", resp.Status, body)
 	}
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
-func postChat(ctx context.Context, payload map[string]any) (string, error) {
+func postChat(ctx context.Context, payload map[string]any, expected models.Device) (string, error) {
 	var result struct{ Message struct{ Content string } }
 	send := func() error {
 		if err := admitChat(ctx); err != nil {
@@ -70,7 +79,7 @@ func postChat(ctx context.Context, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkOllamaDevice(ctx); err != nil {
+	if err := checkOllamaDevice(ctx, expected); err != nil {
 		return "", err
 	}
 	if g, ok := ctx.Value(vramKey{}).(*vramGuard); ok {
@@ -104,7 +113,7 @@ func loadedGigaChat(ctx context.Context) (loadedModel, error) {
 	return loadedModel{}, nil
 }
 
-func checkOllamaDevice(ctx context.Context) error {
+func checkOllamaDevice(ctx context.Context, device models.Device) error {
 	loaded, err := loadedGigaChat(ctx)
 	if err != nil {
 		return err
@@ -112,7 +121,13 @@ func checkOllamaDevice(ctx context.Context) error {
 	if loaded.Size == 0 {
 		return fmt.Errorf("%w: Ollama не подтвердила устройство для %s", models.ErrDeviceUnavailable, model)
 	}
-	device := models.DeviceFrom(ctx)
+	if device == models.Hybrid {
+		activity.Log(ctx, "Размещение GigaChat", "GPU, %", 100*float64(loaded.VRAM)/float64(loaded.Size))
+		if loaded.VRAM < loaded.Size {
+			activity.Printf(ctx, "Гибрид · Ollama разместила %.0f%% GigaChat на GPU, остальное на CPU\n", 100*float64(loaded.VRAM)/float64(loaded.Size))
+		}
+		return nil
+	}
 	if device == models.CPU && loaded.VRAM == 0 || device == models.GPU && loaded.VRAM >= loaded.Size {
 		return nil
 	}
@@ -160,21 +175,51 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 		prop["enum"] = choices
 	}
 	format := map[string]any{"type": "object", "properties": map[string]any{field: prop}, "required": []string{field}, "additionalProperties": false}
-	layers := -1
-	if models.DeviceFrom(ctx) == models.CPU {
-		layers = 0
-	}
-	options := map[string]any{"temperature": 0.2, "seed": seed, "num_predict": 512, "num_gpu": layers}
 	payload := map[string]any{
 		"model": model, "stream": false, "format": format,
 		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},
-		"options":  options,
 	}
-	if models.DeviceFrom(ctx) == models.GPU {
-		payload["keep_alive"] = "5s"
-		options["num_ctx"] = 4096
+	preferred := models.DeviceFrom(ctx)
+	var text string
+	send := func(ctx context.Context) error {
+		options := map[string]any{"temperature": 0.2, "seed": seed, "num_predict": 512, "num_gpu": 0}
+		if models.DeviceFrom(ctx) == models.GPU {
+			options["num_gpu"], options["num_ctx"] = -1, 4096
+			if preferred == models.Hybrid {
+				options["num_gpu"] = gigaChatGPULayers
+			}
+			payload["keep_alive"] = "5s"
+		} else {
+			delete(payload, "keep_alive")
+		}
+		payload["options"] = options
+		var err error
+		expected := models.DeviceFrom(ctx)
+		if preferred == models.Hybrid && expected == models.GPU {
+			expected = models.Hybrid
+		}
+		text, err = postChat(ctx, payload, expected)
+		return err
 	}
-	return postChat(ctx, payload)
+	err := onChatDevice(ctx, send)
+	return text, err
+}
+
+// Контроль видеопамяти ограничен одним запросом: его отмена не прерывает
+// процессорный синтез. При отмене всей операции повторный запрос не отправляется.
+func onChatDevice(ctx context.Context, send func(context.Context) error) error {
+	if models.DeviceFrom(ctx) != models.Hybrid {
+		return send(ctx)
+	}
+	err := withVRAM(models.WithDevice(ctx, models.GPU), send)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if !errors.Is(err, errVRAM) {
+		return err
+	}
+	activity.Printf(ctx, "Гибрид · GigaChat переходит на CPU: %v\n", err)
+	return send(models.WithDevice(ctx, models.CPU))
 }
 
 func translate(ctx context.Context, source string) (string, error) {

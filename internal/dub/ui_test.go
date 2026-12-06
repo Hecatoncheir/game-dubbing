@@ -19,13 +19,13 @@ func TestRequirementsForStage(t *testing.T) {
 		want         needs
 	}{
 		{"characters", "pending_source", false, 0},
-		{"build", "pending_dub", true, speech},
+		{"build", "pending_dub", true, speech | accents},
 		{"adapt", "pending_adaptation", true, chat | timing},
-		{"adapt", "pending_dub", true, 0},
+		{"adapt", "pending_dub", true, accents},
 		{"build", "pending_source", false, asr | chat | speech | timing},
 		{"text", "pending_translation", false, chat},
 		{"pack", "ready", true, 0},
-		{"build", "ready", true, 0},
+		{"build", "ready", true, accents},
 	} {
 		p.Progress.Lines["intro"] = lineState{State: tc.state, Translated: tc.translated, Adapted: tc.state == "pending_dub" || tc.state == "ready"}
 		if got := needed(p, tc.stage); got != tc.want {

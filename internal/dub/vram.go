@@ -124,7 +124,7 @@ type vramGuard struct {
 }
 
 func withVRAM(ctx context.Context, work func(context.Context) error) error {
-	if models.DeviceFrom(ctx) == models.CPU {
+	if models.DeviceFrom(ctx) != models.GPU {
 		return work(ctx)
 	}
 	ctx, stop := context.WithCancelCause(ctx)
@@ -183,7 +183,7 @@ func (g *vramGuard) budget(ctx context.Context, need uint64, phase string) (uint
 // Начинаем контроль только при первом обращении к моделям на GPU.
 func gpuBudget(ctx context.Context, need uint64, phase string) (uint64, error) {
 	g, _ := ctx.Value(vramKey{}).(*vramGuard)
-	if models.DeviceFrom(ctx) == models.CPU {
+	if models.DeviceFrom(ctx) != models.GPU {
 		return 0, nil
 	}
 	if g == nil {

@@ -39,7 +39,7 @@ func fieldReplies(t *testing.T, field string, replies ...string) *[]string {
 	t.Cleanup(func() { ollama = original })
 	ollama = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/api/ps" {
-			return loadedModelResponse(100), nil
+			return loadedModelResponse(0), nil
 		}
 		var payload struct {
 			Messages []struct{ Content string }

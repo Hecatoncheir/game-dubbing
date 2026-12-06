@@ -120,6 +120,91 @@ func (p phrasing) phrases(cuts []float64, rate int) []span {
 	return append(spans, span{start, p.speech.end})
 }
 
+// Для заключительной фразы после многоточия переводчик может выбрать точку.
+// Долю произнесённого текста сравниваем со временем речи за вычетом тишины.
+func (p phrasing) gapNear(fraction float64, limit, minimum int) (span, bool) {
+	voiced := p.speech.length()
+	for _, gap := range p.pauses {
+		voiced -= gap.length()
+	}
+	if voiced <= 0 {
+		return span{}, false
+	}
+	bestDistance := 0.08
+	var best span
+	quiet := 0
+	for _, gap := range p.pauses {
+		pos := float64(gap.start-p.speech.start-quiet) / float64(voiced)
+		quiet += gap.length()
+		if gap.end > limit || gap.length() < minimum {
+			continue
+		}
+		if d := math.Abs(pos - fraction); d < bestDistance {
+			bestDistance, best = d, gap
+		}
+	}
+	return best, best.end > best.start
+}
+
+var sentenceBreak = regexp.MustCompile(`[.!?…;]+`)
+
+func letterCount(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			n++
+		}
+	}
+	return n
+}
+
+func finalEllipsisGap(original, dub phrasing, english, russian string, rate int) (span, span, bool) {
+	// Берём последнее внутреннее многоточие, если после него осталось одно предложение.
+	source := strings.ReplaceAll(english, "...", "…")
+	at := strings.LastIndex(source, "…")
+	if at < 0 {
+		return span{}, span{}, false
+	}
+	suffix := strings.TrimRight(strings.TrimSpace(source[at+len("…"):]), ".!?…;")
+	left, total := letterCount(source[:at]), letterCount(source)
+	if left == 0 || left == total || sentenceBreak.MatchString(suffix) {
+		return span{}, span{}, false
+	}
+	cut := float64(left) / float64(total)
+	// С конца резервируем выраженные паузы последующих частей предложения.
+	limit := original.speech.end
+	tail := clauseBreakPositions(suffix)
+	for i := len(tail) - 1; i >= 0; i-- {
+		if gap, ok := original.gapNear(cut+(1-cut)*tail[i], limit, rate/2); ok {
+			limit = gap.start
+		}
+	}
+	orig, ok := original.gapNear(cut, limit, rate/2)
+	if !ok {
+		return span{}, span{}, false
+	}
+	ruTotal := letterCount(russian)
+	nearest := 0.08
+	var position float64
+	if ruTotal > 0 {
+		for _, mark := range sentenceBreak.FindAllStringIndex(russian, -1) {
+			n := letterCount(russian[:mark[0]])
+			if n == 0 || n == ruTotal {
+				continue
+			}
+			frac := float64(n) / float64(ruTotal)
+			if d := math.Abs(frac - cut); d < nearest {
+				nearest, position = d, frac
+			}
+		}
+	}
+	if position == 0 {
+		return span{}, span{}, false
+	}
+	gap, ok := dub.gapNear(position, dub.speech.end, rate*16/100)
+	return orig, gap, ok
+}
+
 func matchPhrases(original, dub phrasing, english, russian string, rate int) ([]span, []span) {
 	a, b := clauseBreakPositions(english), clauseBreakPositions(russian)
 	if english == "" {
@@ -224,7 +309,7 @@ func readWave(path string) (pcm16, error) {
 
 // Вставляем тишину перед первой фразой и в середину совпавших пауз.
 // Сдвиг может только расти: каждый исходный отсчёт дубля сохраняется.
-func padPhrases(src pcm16, in, out []span, frames int) pcm16 {
+func padPhrases(src pcm16, in, out []span, frames int, matchDuration bool) pcm16 {
 	stride := 2 * src.channels
 	result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
 	spare := frames - src.frames()
@@ -236,7 +321,12 @@ func padPhrases(src pcm16, in, out []span, frames int) pcm16 {
 		}
 		copy(result.samples[(from+shift)*stride:], src.samples[from*stride:cut*stride])
 		from = cut
-		shift = min(spare, max(shift, out[i].start-in[i].start))
+		if matchDuration && i > 0 {
+			delta := (out[i].start - out[i-1].end) - (in[i].start - in[i-1].end)
+			shift = min(spare, shift+max(0, delta))
+		} else {
+			shift = min(spare, max(shift, out[i].start-in[i].start))
+		}
 	}
 	copy(result.samples[(from+shift)*stride:], src.samples[from*stride:])
 	return result
@@ -244,8 +334,17 @@ func padPhrases(src pcm16, in, out []span, frames int) pcm16 {
 
 func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavInfo, o options, dir, output string) error {
 	in, out := matchPhrases(original, dub, o.english, o.text, ref.Rate)
+	partial := false
+	if len(in) == 1 {
+		if orig, gap, ok := finalEllipsisGap(original, dub, o.english, o.text, ref.Rate); ok {
+			in = []span{{dub.speech.start, gap.start}, {gap.end, dub.speech.end}}
+			out = []span{{original.speech.start, orig.start}, {orig.end, original.speech.end}}
+			partial = true
+			activity.Printf(ctx, "Пауза перед заключительной фразой: оригинал %.3f с, дубль до подгонки %.3f с.\n", float64(orig.length())/float64(ref.Rate), float64(gap.length())/float64(ref.Rate))
+		}
+	}
 	if src.frames() < int(ref.Frames) {
-		return writePCM(output, padPhrases(src, in, out, int(ref.Frames)))
+		return writePCM(output, padPhrases(src, in, out, int(ref.Frames), partial))
 	}
 	// Оставляем несколько миллисекунд затухающего звука возле тихих согласных.
 	for i := range in {

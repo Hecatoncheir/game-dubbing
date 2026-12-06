@@ -27,7 +27,7 @@ func Whisper(ctx context.Context) (binary, weights string, err error) {
 		return "", "", err
 	}
 	weights = filepath.Join(root, whisperWeights)
-	binary, ready := whisperBinary(root, DeviceFrom(ctx))
+	binary, ready := whisperBinary(root, DeviceFrom(ctx).Speech())
 	if ready {
 		return binary, weights, nil
 	}
@@ -60,7 +60,7 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	activity.Printf(ctx, "Сборка whisper-cli для локального распознавания речи · %s\n", DeviceFrom(ctx))
+	activity.Printf(ctx, "Сборка whisper-cli для локального распознавания речи · %s\n", DeviceFrom(ctx).Speech())
 	steps := [][]string{
 		{"-E", "tar", "xzf", filepath.Join(root, archive)},
 		{"-S", "whisper.cpp-" + whisperRevision, "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_SDL2=OFF"},

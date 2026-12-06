@@ -15,6 +15,10 @@ import (
 	"game-dubbing/internal/models"
 )
 
+func gpuTestContext() context.Context {
+	return models.WithDevice(context.Background(), models.GPU)
+}
+
 func TestDesktopReserve(t *testing.T) {
 	t.Setenv(reserveEnv, "")
 	if got, err := desktopReserve(); got != 1024*mib || err != nil {
@@ -53,7 +57,7 @@ func fakeNVIDIA(t *testing.T, free int) func(int) {
 
 func TestReserveInterruptsActiveWork(t *testing.T) {
 	set := fakeNVIDIA(t, 4096)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(gpuTestContext(), 4*time.Second)
 	defer cancel()
 	err := withVRAM(ctx, func(ctx context.Context) error {
 		budget, err := gpuBudget(ctx, 256*mib, "Проверка")
@@ -81,7 +85,7 @@ func TestReserveBeforeChat(t *testing.T) {
 		}
 		return loadedModelResponse(0), nil
 	})}
-	err := withVRAM(context.Background(), func(ctx context.Context) error {
+	err := withVRAM(gpuTestContext(), func(ctx context.Context) error {
 		_, err := requestChatField(ctx, "line", "проверка", "тест", 42)
 		return err
 	})
@@ -93,13 +97,13 @@ func TestReserveBeforeChat(t *testing.T) {
 func TestReserveRequiresValidMeasurementOnlyForGPU(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	work := func(ctx context.Context) error { _, err := gpuBudget(ctx, 128*mib, "Проверка"); return err }
-	if err := withVRAM(context.Background(), work); !errors.Is(err, errVRAM) {
+	if err := withVRAM(gpuTestContext(), work); !errors.Is(err, errVRAM) {
 		t.Fatal(err)
 	}
-	if err := withVRAM(models.WithDevice(context.Background(), models.CPU), work); err != nil {
+	if err := withVRAM(context.Background(), work); err != nil {
 		t.Fatal(err)
 	}
-	if err := withVRAM(context.Background(), func(context.Context) error { return nil }); err != nil {
+	if err := withVRAM(gpuTestContext(), func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,7 +127,7 @@ func TestReserveOnEveryCard(t *testing.T) {
 func TestVoskFitsWithDefaultReserve(t *testing.T) {
 	fakeNVIDIA(t, 1602)
 	t.Setenv(reserveEnv, "")
-	err := withVRAM(context.Background(), func(ctx context.Context) error {
+	err := withVRAM(gpuTestContext(), func(ctx context.Context) error {
 		budget, err := speechBudget(ctx, 128*mib, 0, "Синтез Vosk")
 		if budget != 578*mib {
 			t.Fatalf("доступно %d МиБ, ожидалось 578", budget/mib)
@@ -138,7 +142,7 @@ func TestVoskFitsWithDefaultReserve(t *testing.T) {
 func TestResumeAfterVRAMShortfall(t *testing.T) {
 	set := fakeNVIDIA(t, 1602)
 	done, calls := 0, 0
-	err := resumeOnVRAM(context.Background(), func() int { return done }, func(ctx context.Context) error {
+	err := resumeOnVRAM(gpuTestContext(), func() int { return done }, func(ctx context.Context) error {
 		calls++
 		if calls > 1 {
 			if _, err := gpuBudget(ctx, 128*mib, "Синтез Vosk"); err != nil {
@@ -161,7 +165,7 @@ func TestResumeAfterVRAMShortfall(t *testing.T) {
 
 func TestResumeAfterVRAMInterrupt(t *testing.T) {
 	set := fakeNVIDIA(t, 4096)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(gpuTestContext(), 4*time.Second)
 	defer cancel()
 	calls := 0
 	err := resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
@@ -184,7 +188,7 @@ func TestResumeAfterVRAMInterrupt(t *testing.T) {
 func TestVRAMRecoveryLimits(t *testing.T) {
 	set := fakeNVIDIA(t, 4096)
 	calls := 0
-	err := resumeOnVRAM(context.Background(), func() int { return 0 }, func(ctx context.Context) error {
+	err := resumeOnVRAM(gpuTestContext(), func() int { return 0 }, func(ctx context.Context) error {
 		calls++
 		set(1602)
 		defer set(4096)
@@ -205,7 +209,7 @@ func TestVRAMRecoveryLimits(t *testing.T) {
 
 func TestCancelWhileWaitingForVRAM(t *testing.T) {
 	fakeNVIDIA(t, 1602)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(gpuTestContext())
 	defer cancel()
 	ctx = activity.Observe(ctx, func(e activity.Event) {
 		if strings.Contains(e.Message, "Ожидаю") {

@@ -60,19 +60,19 @@ func (v *reviewMenu) readLine() error {
 func (m *dashboard) reviewLines() []string {
 	v := m.review
 	if v == nil || v.waiting {
-		return []string{"Читаю замеры скорости речи…"}
+		return []string{"Загружаю список прослушивания…"}
 	}
 	header := paint(accent, reviewLabel)
 	if m.page == reviewPage {
 		rows := []string{fmt.Sprintf("%s · %d", header, len(v.rows))}
 		if len(v.rows) == 0 {
-			return append(rows, "Готовых дублей с подтверждённым ускорением от 1,5× для проверки нет.")
+			return append(rows, "Список прослушивания пуст.")
 		}
 		n := max(1, m.bodyHeight()-1)
 		start := max(0, v.index-n+1)
 		for i := start; i < min(len(v.rows), start+n); i++ {
 			r := v.rows[i]
-			rows = append(rows, option(fmt.Sprintf("%.2f×  %s · %s", r.speed, clean(r.line.Character), clean(r.line.ID)), i == v.index))
+			rows = append(rows, option(fmt.Sprintf("%s  %s · %s", reviewReason(r.speed, r.delivery), clean(r.line.Character), clean(r.line.ID)), i == v.index))
 		}
 		return rows
 	}
@@ -89,15 +89,22 @@ func (m *dashboard) reviewLines() []string {
 		}
 		return []string{paint(accent, "Текст пробного дубля · "+mode), "Поставьте + перед ударной гласной, например зам+ок.", "", left + paint(accent, "▏") + string(v.draft[v.cursor:])}
 	}
-	rows := []string{fmt.Sprintf("%s · %s · %.2f×", clean(r.line.Character), clean(r.line.ID), r.speed)}
+	rows := []string{fmt.Sprintf("%s · %s · %s", clean(r.line.Character), clean(r.line.ID), reviewReason(r.speed, r.delivery))}
 	for _, row := range [][2]string{{"Оригинал", v.source}, {"Официальный субтитр", v.subtitle}, {"Текст дубляжа", v.prepared}} {
 		if row[1] != "" {
 			rows = append(rows, strings.Split(ansi.Wrap(row[0]+" · "+clean(row[1]), m.bodyWidth(), " "), "\n")...)
 		}
 	}
 	rows = append(rows, "", "1  Слушать оригинал", "2  Слушать готовый дубль", "O  Использовать оригинал", "i / E  Исправить текст и записать пробу", "K  Оставить готовый дубль и снять отметку")
+	if r.delivery == unclearSpeech {
+		rows = append(rows, "W  Записать пробу шёпотом")
+	}
 	if v.take != nil {
-		rows = append(rows, strings.Split(ansi.Wrap(fmt.Sprintf("Проба · %.2f× · %s", v.take.Speed, clean(v.take.Spoken)), m.bodyWidth(), " "), "\n")...)
+		label := "Проба"
+		if v.take.Delivery == whisperedSpeech {
+			label = "Проба шёпотом"
+		}
+		rows = append(rows, strings.Split(ansi.Wrap(fmt.Sprintf("%s · %.2f× · %s", label, v.take.Speed, clean(v.take.Spoken)), m.bodyWidth(), " "), "\n")...)
 		rows = append(rows, "3  Слушать пробный дубль", "A  Принять пробный дубль")
 	}
 	return rows
@@ -153,6 +160,11 @@ func (m *dashboard) reviewKey(key string) tea.Cmd {
 	case "A", "Ф":
 		if v.take != nil {
 			return m.confirmTake(item, signature(v.take))
+		}
+	case "W", "Ц":
+		if item.delivery == unclearSpeech {
+			root, text := v.p.root, v.prepared
+			return m.startLive("Запись пробы шёпотом", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, true) })
 		}
 	case "K", "Л":
 		return m.confirmTake(item, "")
@@ -238,7 +250,7 @@ func (m *dashboard) editTake(msg tea.KeyMsg) tea.Cmd {
 		}
 		root, item := v.p.root, v.rows[v.index]
 		m.page = reviewLinePage
-		return m.startLive("Запись пробного дубля", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text) })
+		return m.startLive("Запись пробного дубля", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, false) })
 	}
 	return nil
 }

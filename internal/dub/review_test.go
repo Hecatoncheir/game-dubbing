@@ -114,7 +114,7 @@ func reviewFixture(t *testing.T) (*profile, reviewItem, reviewTake) {
 	if err = writeTake(p.reviewPath(id, "candidate.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	return p, reviewItem{p.Lines[0], s.Input, s.Audio, 2}, c
+	return p, reviewItem{line: p.Lines[0], input: s.Input, audio: s.Audio, speed: 2}, c
 }
 
 func TestReviewAcceptAndRecover(t *testing.T) {

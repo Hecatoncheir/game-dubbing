@@ -34,7 +34,7 @@ func (t timedPhrase) timingHint(target float64) string {
 	if t.seconds <= 0 {
 		return ""
 	}
-	hint := fmt.Sprintf("\nБлижайший проверенный вариант: «%s» — %.3f с.", t.text, t.seconds)
+	hint := fmt.Sprintf("\nБлижайший проверенный вариант: «%s» — %.3f с.", withoutStress(t.text), t.seconds)
 	if math.Abs(t.seconds/target-1) <= timingTolerance {
 		return hint + " Сохрани формулировку."
 	}
@@ -108,6 +108,7 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 	}
 	activity.Printf(ctx, "Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
 	old := p.Progress.Lines[line.ID]
+	old.AccentText = accentSignature(best.text)
 	old.AdaptSource = p.adaptationKey(line, subtitle, original)
 	if err := p.preview(line.ID, best.text, old.AdaptSource, r.speaker, r.originalText).save(best.voice); err != nil {
 		activity.Printf(ctx, "Пробу Vosk не удалось сохранить: %v\n", err)
@@ -159,6 +160,7 @@ func changesAddress(source, candidate string) bool {
 }
 
 func faithfulAdaptation(ctx context.Context, subtitle, text string) (bool, error) {
+	text = withoutStress(text)
 	if changesAddress(subtitle, text) {
 		return false, nil
 	}
@@ -249,7 +251,7 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 				best = take
 			}
 			seen[text], seen[take.text] = true, true
-			feedback = fmt.Sprintf("\nПоследняя проба: «%s» — %.3f с. Предложи другой вариант ближе к длительности оригинала.", take.text, take.seconds)
+			feedback = fmt.Sprintf("\nПоследняя проба: «%s» — %.3f с. Предложи другой вариант ближе к длительности оригинала.", withoutStress(take.text), take.seconds)
 		} else {
 			feedback = "\nЭтот вариант уже измерен. Попробуй другую формулировку с тем же смыслом."
 		}

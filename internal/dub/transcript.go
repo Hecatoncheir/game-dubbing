@@ -37,7 +37,7 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	}
 	prefix := filepath.Join(dir, "transcript")
 	args := []string{"-m", a.weights, "-f", input, "-l", lang, "-nt", "-otxt", "-of", prefix}
-	device := models.DeviceFrom(ctx)
+	device := models.DeviceFrom(ctx).Speech()
 	if device == models.CPU {
 		args = append(args, "-ng", "-np")
 	}

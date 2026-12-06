@@ -10,15 +10,28 @@ var ErrDeviceUnavailable = errors.New("выбранное устройство �
 type Device uint8
 
 const (
-	GPU Device = iota
+	Hybrid Device = iota
 	CPU
+	GPU
 )
 
 func (d Device) String() string {
-	if d == CPU {
+	switch d {
+	case CPU:
 		return "CPU"
+	case GPU:
+		return "GPU"
+	default:
+		return "Гибрид"
 	}
-	return "GPU"
+}
+
+// В гибридном режиме только Ollama может использовать видеокарту.
+func (d Device) Speech() Device {
+	if d == GPU {
+		return GPU
+	}
+	return CPU
 }
 
 type deviceKey struct{}

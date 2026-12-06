@@ -493,10 +493,13 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scroll = 0
 		case "d", "D", "в", "В":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-				if m.device == models.GPU {
+				switch m.device {
+				case models.Hybrid:
 					m.device = models.CPU
-				} else {
+				case models.CPU:
 					m.device = models.GPU
+				default:
+					m.device = models.Hybrid
 				}
 				m.notice, m.failed = "", false
 				return m, m.scan()
@@ -546,13 +549,16 @@ func doctor(ctx context.Context) error {
 	}
 	ram := ramUsage(info)
 	fmt.Printf("ОЗУ · %s · %s\n", capacityLabel(ram), ramReserveLabel(ram))
-	if models.DeviceFrom(ctx) == models.GPU {
+	if models.DeviceFrom(ctx) != models.CPU {
 		cards, err := nvidiaReadings(ctx)
-		if err != nil {
+		if err != nil && models.DeviceFrom(ctx) == models.GPU {
 			return fmt.Errorf("проверка видеопамяти: %w", err)
 		}
 		for _, card := range cards {
 			if card.memory.total == 0 {
+				if models.DeviceFrom(ctx) == models.Hybrid {
+					continue
+				}
 				return fmt.Errorf("%s: нет показаний видеопамяти", card.name)
 			}
 			if _, err := desktopReserve(); err != nil {
@@ -577,10 +583,12 @@ const cliHelp = `Русская озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
-Перед командой можно указать --device gpu (по умолчанию) или --device cpu.
+По умолчанию включён гибрид: GigaChat на GPU при наличии памяти, речь на CPU.
+Перед командой можно указать --device hybrid, --device cpu или --device gpu.
 В меню D переключает устройство. Клавиша ? открывает справку по управлению.
 
-Этапы команды game: status, review, subtitles, characters, text, adapt, render, pack, build.
+Для отдельного WAV ключ --no-intonation сохраняет исходную подачу дубля, а --whisper включает шёпот.
+Этапы команды game: status, review, subtitles, characters, text, stress, adapt, render, pack, build.
 Сборка программы: go build
 `
 

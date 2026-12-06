@@ -15,6 +15,8 @@ import (
 )
 
 type options struct {
+	delivery                                   *deliveryMode
+	noIntonation, forceWhisper                 bool
 	maxSpeed                                   *float64
 	reference, output, text, previous, english string
 	speaker                                    int
@@ -30,11 +32,16 @@ func parseArgs(args []string) (options, error) {
 	}
 	flags.StringVar(&o.text, "text", "", "Русский текст реплики")
 	flags.Bool("exact-text", true, "Для совместимости. Русский текст всегда озвучивается дословно.")
-	flags.StringVar(&o.english, "english", "", "Исходная реплика для выбора ударений и сопоставления смысловых частей")
+	flags.StringVar(&o.english, "english", "", "Исходная реплика для сопоставления смысловых частей и интонации")
 	flags.StringVar(&o.previous, "previous", "", "Готовая озвучка исходного русского текста тем же голосом")
+	flags.BoolVar(&o.noIntonation, "no-intonation", false, "Сохранить интонацию русского дубля")
+	flags.BoolVar(&o.forceWhisper, "whisper", false, "Озвучить шёпотом для ручной проверки")
 	flags.IntVar(&o.speaker, "speaker", 0, "Исходный голос Vosk, от 0 до 4")
 	if err := flags.Parse(args); err != nil {
 		return o, err
+	}
+	if o.forceWhisper && o.noIntonation {
+		return o, errors.New("выберите один режим интонации")
 	}
 	if flags.NArg() != 2 || strings.TrimSpace(o.text) == "" || o.speaker < 0 || o.speaker > 4 {
 		flags.Usage()
@@ -75,17 +82,19 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 	args = args[1:]
 	if !attached {
 		if len(args) == 0 {
-			return ctx, nil, errors.New("после --device укажите gpu или cpu")
+			return ctx, nil, errors.New("после --device укажите hybrid, cpu или gpu")
 		}
 		name, args = args[0], args[1:]
 	}
 	switch strings.ToLower(name) {
+	case "hybrid":
+		return models.WithDevice(ctx, models.Hybrid), args, nil
 	case "gpu":
 		return models.WithDevice(ctx, models.GPU), args, nil
 	case "cpu":
 		return models.WithDevice(ctx, models.CPU), args, nil
 	default:
-		return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите gpu или cpu", name)
+		return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите hybrid, cpu или gpu", name)
 	}
 }
 
@@ -169,7 +178,25 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	spoken := speech.frontend.readingFor(o.text)
 	activity.Printf(ctx, "Исходная фраза  %.3f с  %s\n", audio.seconds(), spoken)
 	activity.Action(ctx, "Подгонка дубля к длительности оригинала")
-	if err := fit(ctx, recording, ref, dir, o); err != nil {
+	timed := o
+	timed.output = filepath.Join(dir, "timed.wav")
+	if err := fit(ctx, recording, ref, dir, timed); err != nil {
+		return err
+	}
+	if o.forceWhisper && audio.Channels > 2 {
+		return errors.New("для шёпота нужна моно- или стереозапись")
+	}
+	result := timed.output
+	if !o.noIntonation && audio.Channels <= 2 {
+		result, err = transferIntonation(ctx, timed.output, o, dir)
+		if err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err = os.Rename(result, o.output); err != nil {
 		return err
 	}
 	activity.Printf(ctx, "Озвучено «%s». Сохранено %d отсчётов в %s.\n",

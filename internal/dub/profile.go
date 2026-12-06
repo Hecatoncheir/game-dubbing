@@ -53,21 +53,24 @@ type packageSpec struct {
 	Files   []packedFile
 }
 type lineState struct {
-	MaxSpeed          float64 `yaml:"max_speech_speed,omitempty"`
-	Reviewed          bool    `yaml:"listened,omitempty"`
-	UseOriginal       bool    `yaml:"use_original,omitempty" json:",omitempty"`
-	State             string  `yaml:"state"`
-	Translated        bool    `yaml:"translated"`
-	Adapted           bool    `yaml:"adapted,omitempty"`
-	AdaptSource       string  `yaml:"adaptation_input_sha256,omitempty"`
-	Official          bool    `yaml:"has_official_subtitle,omitempty"`
-	Input             string  `yaml:"input_sha256,omitempty"`
-	Audio             string  `yaml:"wav_sha256,omitempty"`
-	Words             string  `yaml:"spoken_text_sha256,omitempty"`
-	PhoneticSpelling  bool    `yaml:"phonetic_spelling,omitempty"`
-	TranslationSource string  `yaml:"translation_source_sha256,omitempty"`
-	GeneratedText     string  `yaml:"generated_translation_sha256,omitempty"`
-	Problem           string  `yaml:"problem,omitempty"`
+	Delivery           deliveryMode `yaml:"delivery,omitempty" json:",omitempty"`
+	AccentText         string       `yaml:"accent_text_sha256,omitempty" json:",omitempty"`
+	PendingAccentInput string       `yaml:"pending_accent_input,omitempty" json:",omitempty"`
+	MaxSpeed           float64      `yaml:"max_speech_speed,omitempty"`
+	Reviewed           bool         `yaml:"listened,omitempty"`
+	UseOriginal        bool         `yaml:"use_original,omitempty" json:",omitempty"`
+	State              string       `yaml:"state"`
+	Translated         bool         `yaml:"translated"`
+	Adapted            bool         `yaml:"adapted,omitempty"`
+	AdaptSource        string       `yaml:"adaptation_input_sha256,omitempty"`
+	Official           bool         `yaml:"has_official_subtitle,omitempty"`
+	Input              string       `yaml:"input_sha256,omitempty"`
+	Audio              string       `yaml:"wav_sha256,omitempty"`
+	Words              string       `yaml:"spoken_text_sha256,omitempty"`
+	PhoneticSpelling   bool         `yaml:"phonetic_spelling,omitempty"`
+	TranslationSource  string       `yaml:"translation_source_sha256,omitempty"`
+	GeneratedText      string       `yaml:"generated_translation_sha256,omitempty"`
+	Problem            string       `yaml:"problem,omitempty"`
 }
 
 const progressFile = ".game-dubbing/progress.json"
@@ -121,13 +124,14 @@ func localPath(s string) bool {
 	return s != "" && s != "." && path.Clean(s) == s && filepath.IsLocal(s) && !strings.ContainsAny(s, ":\\\x00")
 }
 
+var markedSpokenWord = regexp.MustCompile(wordPart + `%?`)
 var spokenWord = regexp.MustCompile(`[\p{L}\p{M}\p{N}]+(?:[-’'][\p{L}\p{M}\p{N}]+)*%?`)
 
 func (p *profile) spokenText(text string) string {
 	if len(p.Pronunciations) == 0 {
 		return text
 	}
-	return spokenWord.ReplaceAllStringFunc(text, func(word string) string {
+	return markedSpokenWord.ReplaceAllStringFunc(text, func(word string) string {
 		if pronunciation, ok := p.Pronunciations[word]; ok {
 			return pronunciation
 		}

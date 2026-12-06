@@ -37,7 +37,13 @@ func readPCM16(raw []byte) (pcm16, error) {
 		block := raw[i+8 : end]
 		switch string(raw[i : i+4]) {
 		case "fmt ":
-			if size < 16 || le.Uint16(block) != 1 || le.Uint16(block[14:]) != 16 {
+			if size < 16 || le.Uint16(block[14:]) != 16 {
+				return pcm, fmt.Errorf("для дорожки нужен PCM 16 бит")
+			}
+			// FFmpeg записывает PCM высокой частоты в формате WAVEFORMATEXTENSIBLE.
+			const pcmGUID = "\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+			tag := le.Uint16(block)
+			if tag != 1 && !(tag == 0xfffe && size >= 40 && le.Uint16(block[16:]) >= 22 && le.Uint16(block[18:]) == 16 && string(block[24:40]) == pcmGUID) {
 				return pcm, fmt.Errorf("для дорожки нужен PCM 16 бит")
 			}
 			pcm.channels = int(le.Uint16(block[2:]))

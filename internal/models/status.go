@@ -7,8 +7,9 @@ import (
 
 // Status использует тот же перечень файлов и контрольных сумм, что и загрузчик.
 type Status struct {
-	Runtime, Vosk, Encoder, Converter, Watermark bool
-	WhisperModel, WhisperCLI                     bool
+	Runtime, Vosk, RUAccent, Encoder, Converter, Watermark bool
+	AccentRuntime, AccentDictionary                        bool
+	WhisperModel, WhisperCLI                               bool
 }
 
 func Inspect(ctx context.Context) (Status, error) {
@@ -29,5 +30,10 @@ func Inspect(ctx context.Context) (Status, error) {
 	if DeviceFrom(ctx) == GPU && !libraryAvailable(cudnnLib) {
 		runtimeReady = runtimeReady && ready(cudnnBundle)
 	}
-	return Status{Runtime: runtimeReady, Vosk: ready(voskBundle), Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
+	voskReady := ready(voskBundle)
+	cpuRuntime := runtimeReady
+	if DeviceFrom(ctx) == GPU {
+		cpuRuntime = ready(runtimeBundle)
+	}
+	return Status{AccentRuntime: cpuRuntime, AccentDictionary: voskReady || ready(accentDictionary), Runtime: runtimeReady, Vosk: voskReady, RUAccent: ready(accentBundles[0]) && ready(accentBundles[1]), Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
 }

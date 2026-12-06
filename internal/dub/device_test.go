@@ -22,7 +22,8 @@ func TestDeviceSelection(t *testing.T) {
 		args   []string
 		device models.Device
 	}{
-		{[]string{"build"}, models.GPU},
+		{[]string{"build"}, models.Hybrid},
+		{[]string{"--device=hybrid", "build"}, models.Hybrid},
 		{[]string{"--device", "cpu", "build"}, models.CPU},
 		{[]string{"--device=GPU", "build"}, models.GPU},
 	} {
@@ -38,12 +39,11 @@ func TestDeviceSelection(t *testing.T) {
 	}
 	m := &dashboard{ctx: ctx}
 	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("в")}
-	if _, cmd := m.Update(key); cmd == nil || m.device != models.CPU || !m.loading {
-		t.Fatal("не применён выбор CPU")
-	}
-	m.loading = false
-	if _, cmd := m.Update(key); cmd == nil || m.device != models.GPU {
-		t.Fatal("не применён выбор GPU")
+	for _, want := range []models.Device{models.CPU, models.GPU, models.Hybrid} {
+		m.loading = false
+		if _, cmd := m.Update(key); cmd == nil || m.device != want || !m.loading {
+			t.Fatal("не применён выбор", want)
+		}
 	}
 }
 
@@ -75,7 +75,7 @@ func TestOllamaStatusCancellation(t *testing.T) {
 				}
 				return nil, tc.transport
 			})}
-			err := checkOllamaDevice(ctx)
+			err := checkOllamaDevice(ctx, models.CPU)
 			if errors.Is(err, models.ErrDeviceUnavailable) != tc.wantDevice {
 				t.Fatal(err)
 			}
@@ -118,5 +118,74 @@ func TestChatUsesSelectedDevice(t *testing.T) {
 		if (err == nil) != tc.ok || tc.ok && text != "готово" || !tc.ok && !strings.Contains(err.Error(), "видеопамяти") {
 			t.Fatal(tc, text, err)
 		}
+	}
+}
+
+func TestHybridRoutesOnlyChatThroughGPU(t *testing.T) {
+	ctx := context.Background()
+	if models.DeviceFrom(ctx).Speech() != models.CPU {
+		t.Fatal("гибрид должен использовать CPU для речи")
+	}
+	for _, c := range []struct {
+		free int
+		want []models.Device
+	}{{12288, []models.Device{models.GPU}}, {1600, []models.Device{models.GPU, models.CPU}}} {
+		fakeNVIDIA(t, c.free)
+		var visited []models.Device
+		err := onChatDevice(ctx, func(ctx context.Context) error {
+			visited = append(visited, models.DeviceFrom(ctx))
+			_, err := gpuBudget(ctx, 6912*mib, "GigaChat")
+			return err
+		})
+		if err != nil || !slices.Equal(visited, c.want) {
+			t.Fatal(visited, err)
+		}
+	}
+	outer, stop := context.WithCancel(ctx)
+	calls := 0
+	err := onChatDevice(outer, func(context.Context) error { calls++; stop(); return errVRAM })
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestHybridOllamaLayerRequest(t *testing.T) {
+	original := ollama
+	t.Cleanup(func() { ollama = original })
+	for _, c := range []struct {
+		name               string
+		free, want, placed int
+	}{
+		{"видеокарта", 12000, gigaChatGPULayers, 100}, {"частичное размещение", 12000, gigaChatGPULayers, 50}, {"резерв", 1800, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fakeNVIDIA(t, c.free)
+			chats := 0
+			ollama = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/ps" {
+					if chats == 0 {
+						return loadedModelResponse(0), nil
+					}
+					return loadedModelResponse(c.placed), nil
+				}
+				// Температура дробная, поэтому читаем только число слоёв.
+				var payload struct {
+					Options struct {
+						Layers int `json:"num_gpu"`
+					}
+				}
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				if payload.Options.Layers != c.want {
+					t.Errorf("получили %d слоёв, хотели %d", payload.Options.Layers, c.want)
+				}
+				chats++
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"message":{"content":"готово"}}`))}, nil
+			})}
+			if text, err := requestChatField(context.Background(), "line", "проверка", "тест", 42); err != nil || text != "готово" || chats != 1 {
+				t.Fatal(text, chats, err)
+			}
+		})
 	}
 }

@@ -92,7 +92,7 @@ func (m *dashboard) resourceFooter() []string {
 		return []string{cpu, resourceBar("ОЗУ", r.ram.percent(), cells) + "  " + resourceBar("Диск", r.disk.percent(), cells)}
 	}
 	heading := "Ресурсы компьютера · M подробнее"
-	if m.device == models.GPU && r.gpu.memory.total > 0 {
+	if m.device != models.CPU && r.gpu.memory.total > 0 {
 		heading += " · VRAM: " + reserveLabel(r.gpu.memory)
 	}
 	return []string{
@@ -132,7 +132,7 @@ func (m *dashboard) resourceDetails() []string {
 	}
 	if r.gpu.memory.total > 0 {
 		memory("Видеопамять", r.gpu.memory)
-		if m.device == models.GPU {
+		if m.device != models.CPU {
 			detail(reserveLabel(r.gpu.memory))
 		}
 	}

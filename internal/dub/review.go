@@ -23,6 +23,18 @@ type reviewItem struct {
 	line         lineSpec
 	input, audio string
 	speed        float64
+	delivery     deliveryMode
+}
+
+func reviewReason(speed float64, delivery deliveryMode) string {
+	var reasons []string
+	if speed >= reviewSpeed {
+		reasons = append(reasons, fmt.Sprintf("ускорение %.2f×", speed))
+	}
+	if delivery == unclearSpeech {
+		reasons = append(reasons, "возможен шёпот")
+	}
+	return strings.Join(reasons, " · ")
 }
 
 func (p *profile) reviewItems(ctx context.Context) ([]reviewItem, error) {
@@ -37,8 +49,8 @@ func (p *profile) reviewItems(ctx context.Context) ([]reviewItem, error) {
 		if speed == 0 {
 			speed = old[l.ID]
 		}
-		if s.State == "ready" && !s.Reviewed && speed >= reviewSpeed {
-			rows = append(rows, reviewItem{l, s.Input, s.Audio, speed})
+		if s.State == "ready" && !s.Reviewed && reviewReason(speed, s.Delivery) != "" {
+			rows = append(rows, reviewItem{line: l, input: s.Input, audio: s.Audio, speed: speed, delivery: s.Delivery})
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].speed > rows[j].speed })
@@ -57,9 +69,9 @@ func printReview(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s · Требуют прослушивания: %d (от %.1f×)\n", p.Game, len(rows), reviewSpeed)
+	fmt.Printf("%s · Требуют прослушивания: %d\n", p.Game, len(rows))
 	for _, row := range rows {
-		fmt.Printf("  %.2f×  %s · %s\n", row.speed, row.line.Character, row.line.ID)
+		fmt.Printf("  %s  %s · %s\n", reviewReason(row.speed, row.delivery), row.line.Character, row.line.ID)
 	}
 	return nil
 }
@@ -89,6 +101,7 @@ func lockProfile(root, stage string) (*profile, *os.File, error) {
 }
 
 type reviewTake struct {
+	Delivery                                      deliveryMode `json:",omitempty"`
 	ID, BaseInput, BaseAudio, BaseWords, BaseText string
 	Text, Spoken, Audio                           string
 	Speed                                         float64
@@ -146,7 +159,7 @@ func (p *profile) reviewState(item reviewItem) (lineState, error) {
 	return lineState{}, errors.New("реплика изменилась. Откройте список заново")
 }
 
-func prepareReview(ctx context.Context, root string, item reviewItem, text string) error {
+func prepareReview(ctx context.Context, root string, item reviewItem, text string, forceWhisper bool) error {
 	text = strings.TrimSpace(text)
 	if text == "" || strings.ContainsAny(text, "\r\n") {
 		return errors.New("введите одну непустую реплику")
@@ -181,7 +194,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 			r := recorder{}
 			defer r.close()
 			var err error
-			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, text, wav, &r)
+			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, text, wav, &r, options{delivery: &t.Delivery, forceWhisper: forceWhisper})
 			return err
 		})
 	})
@@ -191,6 +204,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	t.Text = t.Spoken
 	t.Audio, err = fileDigest(wav)
 	if err != nil {
 		return err
@@ -331,7 +345,7 @@ func (p *profile) applyTake(l lineSpec, t reviewTake) error {
 			return err
 		}
 		old.UseOriginal, old.Words, old.PhoneticSpelling = true, "", false
-		old.MaxSpeed = 1
+		old.MaxSpeed, old.Delivery = 1, ordinarySpeech
 		return p.saveReviewed(t, old)
 	}
 	return p.applyCandidate(l, t, old, wav)
@@ -381,7 +395,7 @@ func (p *profile) applyCandidate(l lineSpec, t reviewTake, old lineState, wav st
 	}
 	old.Input = p.renderInput(l, source, t.Text, original, official)
 	old.Words, old.PhoneticSpelling = textDigest([]byte(t.Spoken+"\n")), t.Text != t.Spoken
-	old.MaxSpeed = t.Speed
+	old.MaxSpeed, old.Delivery = t.Speed, t.Delivery
 	return p.saveReviewed(t, old)
 }
 

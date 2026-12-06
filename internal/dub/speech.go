@@ -21,6 +21,7 @@ var errPronunciation = errors.New("Vosk не смог произнести те�
 const voskModelDir = "vosk-model-tts-ru-0.9-multi"
 
 type recorder struct {
+	accent                                    *ruAccent
 	encoderLimit                              uint64
 	sessionRSSMiB                             uint64
 	originalText                              string
@@ -116,7 +117,7 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum u
 		return fmt.Errorf("загрузка ONNX Runtime: %w", err)
 	}
 	r.initialized = true
-	activity.Printf(ctx, "Модели речи · %s\n", models.DeviceFrom(ctx))
+	activity.Printf(ctx, "Модели речи · %s\n", models.DeviceFrom(ctx).Speech())
 	for _, g := range graphs {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -236,6 +237,10 @@ func speechMemoryError(ctx context.Context, err error) error {
 }
 
 func (r *recorder) close() {
+	if r.accent != nil {
+		r.accent.session.Destroy()
+		r.accent = nil
+	}
 	for _, session := range []*ort.DynamicAdvancedSession{r.watermark, r.converter, r.encoder, r.vosk, r.bert} {
 		if session != nil {
 			session.Destroy()
@@ -261,19 +266,22 @@ func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, erro
 		return nil, err
 	}
 	spoken := r.frontend.readingFor(text)
-	accented, err := r.frontend.contextStress(ctx, spoken, r.originalText)
+	if err := r.ensureSpeech(ctx); err != nil {
+		return nil, err
+	}
+	accented, err := r.frontend.markStress(ctx, spoken, r.chooseStress)
 	if err != nil {
 		return nil, err
 	}
 	if accented != spoken {
+		if r.frontend.readings == nil {
+			r.frontend.readings = map[string]string{}
+		}
+		r.frontend.readings[text] = accented
 		seq, err = r.frontend.encode(accented)
 		if err != nil {
 			return nil, err
 		}
-	}
-	// Запрос на чтение или ударение мог временно выгрузить голосовые сессии.
-	if err := r.ensureSpeech(ctx); err != nil {
-		return nil, err
 	}
 	if _, err := speechBudget(ctx, 128*mib, 0, "Синтез Vosk"); err != nil {
 		return nil, err

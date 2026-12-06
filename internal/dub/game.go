@@ -75,18 +75,18 @@ func runGame(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
 		f.PrintDefaults()
 	}
-	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, text, adapt, render, pack или build")
+	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, text, stress, adapt, render, pack или build")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|text|adapt|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|text|stress|adapt|render|pack|build]")
 	}
 	switch *stage {
 	case "review":
 		return printReview(ctx, f.Arg(0))
-	case "status", "subtitles", "characters", "text", "adapt", "render", "pack", "build":
+	case "status", "subtitles", "characters", "text", "stress", "adapt", "render", "pack", "build":
 	default:
 		return fmt.Errorf("неизвестный этап %q", *stage)
 	}
@@ -195,6 +195,9 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		delete(p.Progress.Transcripts, l.ID)
 	}
 	s, prepared := p.inspectPrepared(l, s, english, text, original)
+	if s.Adapted && old.AccentText != "" && old.AccentText == accentSignature(prepared) {
+		s.AccentText = old.AccentText
+	}
 	if old.UseOriginal {
 		if old.Audio == original {
 			wav, err := fileDigest(p.file(p.Paths.Translate, l.ID+".wav"))
@@ -211,13 +214,14 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	if s.Input == "" {
 		s.Input, s.Audio, s.Words = old.Input, old.Audio, old.Words
 		s.PhoneticSpelling = old.PhoneticSpelling
-		s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
+		s.MaxSpeed, s.Reviewed, s.Delivery = old.MaxSpeed, old.Reviewed, old.Delivery
 		return s
 	}
-	if old.Input != s.Input || old.Audio == "" || old.Words == "" {
+	retained := old.PendingAccentInput == s.Input && s.AccentText != ""
+	if (!retained && old.Input != s.Input) || old.Audio == "" || old.Words == "" {
 		return s
 	}
-	if !old.PhoneticSpelling && old.Words != textDigest([]byte(prepared+"\n")) {
+	if !retained && !old.PhoneticSpelling && old.Words != textDigest([]byte(prepared+"\n")) {
 		return s
 	}
 	wav, err := fileDigest(p.file(p.Paths.Translate, l.ID+".wav"))
@@ -226,9 +230,9 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	}
 	s.Audio = wav
 	s.Words = old.Words
-	s.PhoneticSpelling = old.PhoneticSpelling
+	s.PhoneticSpelling = retained || old.PhoneticSpelling
 	s.State = "ready"
-	s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
+	s.MaxSpeed, s.Reviewed, s.Delivery = old.MaxSpeed, old.Reviewed, old.Delivery
 	return s
 }
 
@@ -305,7 +309,8 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 		return lineState{}, errors.New("нет подготовленного текста для дубляжа")
 	}
 	output := p.file(p.Paths.Translate, l.ID+".wav")
-	spoken, speed, err := p.recordTake(ctx, l, text, output, r)
+	var delivery deliveryMode
+	spoken, speed, err := p.recordTake(ctx, l, text, output, r, options{delivery: &delivery})
 	if err != nil {
 		return lineState{}, err
 	}
@@ -320,21 +325,22 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	s.Words = textDigest([]byte(spoken + "\n"))
 	s.State = "ready"
 	s.PhoneticSpelling = spoken != text
-	s.MaxSpeed, s.Reviewed = speed, false
-	if speed >= reviewSpeed {
-		activity.Printf(ctx, "Требуют прослушивания · %s · %.2f×\n", l.ID, speed)
+	s.MaxSpeed, s.Reviewed, s.Delivery = speed, false, delivery
+	if reason := reviewReason(speed, delivery); reason != "" {
+		activity.Printf(ctx, "Требуют прослушивания · %s · %s\n", l.ID, reason)
 	}
 	return s, nil
 }
 
-func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, r *recorder) (string, float64, error) {
+func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, r *recorder, o options) (string, float64, error) {
 	r.target = p.voices[l.Character].vector
 	if r.target == nil {
 		return "", 0, fmt.Errorf("не подготовлен голос %s", l.Character)
 	}
 	r.speaker = p.Characters[l.Character].Speaker
 	speed := 1.0
-	o := options{maxSpeed: &speed, text: p.spokenText(text), reference: p.file(p.Paths.Original, l.ID+".wav"), output: output}
+	o.maxSpeed, o.text, o.output = &speed, p.spokenText(text), output
+	o.reference = p.file(p.Paths.Original, l.ID+".wav")
 	var err error
 	o.english, err = p.sourceText(l.ID)
 	if err != nil {
@@ -447,6 +453,9 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 }
 
 func (p *profile) processModels(ctx context.Context, stage string) error {
+	if stage == "stress" {
+		return p.markPrepared(ctx)
+	}
 	if err := p.prepareVoices(ctx); err != nil || stage == "characters" {
 		return err
 	}
@@ -455,9 +464,13 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 	if err := p.processLines(ctx, translate); err != nil || stage == "text" {
 		return err
 	}
+	if err := p.markPrepared(ctx); err != nil {
+		return err
+	}
 	return p.processSpeech(ctx, stage)
 }
 
+const accentStage = "Ударения"
 const textStage = "Тексты"
 const adaptStage = "Текст для дубляжа"
 const audioStage = "Озвучка"
@@ -488,6 +501,9 @@ func (p *profile) processSpeech(ctx context.Context, stage string) error {
 }
 
 func (step lineStep) needed(s lineState) bool {
+	if step.stage == accentStage {
+		return s.Adapted && s.AccentText == ""
+	}
 	if s.UseOriginal {
 		return false
 	}
@@ -506,6 +522,14 @@ func (step lineStep) needed(s lineState) bool {
 
 func (p *profile) lineCount(stage string) int {
 	switch stage {
+	case accentStage:
+		n := 0
+		for _, s := range p.Progress.Lines {
+			if s.AccentText != "" {
+				n++
+			}
+		}
+		return n
 	case textStage:
 		return p.Progress.Translated
 	case adaptStage:
@@ -515,11 +539,18 @@ func (p *profile) lineCount(stage string) int {
 	}
 }
 
+func (p *profile) lineTotal(stage string) int {
+	if stage == accentStage {
+		return p.Progress.Adapted
+	}
+	return len(p.Lines)
+}
+
 func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 	names := make([]string, len(steps))
 	for i, step := range steps {
 		names[i] = step.stage
-		activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
+		activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), "")
 	}
 	activity.Printf(ctx, "%s — %s\n", p.Game, strings.Join(names, " → "))
 	var failures []error
@@ -538,7 +569,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 			}
 			activity.Log(ctx, "Прогресс сохранён", "этап", step.stage, "реплика", l.ID, "состояние", p.Progress.Lines[l.ID].State,
 				"время", time.Since(start).Round(time.Millisecond), "ошибка", workErr)
-			activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
+			activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), "")
 			if workErr != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
 				if errors.Is(workErr, models.ErrDeviceUnavailable) {
@@ -552,7 +583,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 }
 
 func (p *profile) runLineStep(ctx context.Context, step lineStep, l lineSpec, index int) error {
-	activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), l.Character+" · "+l.ID)
+	activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), l.Character+" · "+l.ID)
 	activity.Printf(ctx, "  [%d/%d] %s · %s · %s\n", index+1, len(p.Lines), step.stage, l.Character, l.ID)
 	state, err := step.run(l)
 	err = activity.CommandError(ctx, err)
