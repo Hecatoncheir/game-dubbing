@@ -210,7 +210,11 @@ func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(
 		})
 	}
 	return tea.Batch(j.tick(), func() tea.Msg {
-		j.once.Do(func() { j.workErr = work(ctx) })
+		j.once.Do(func() {
+			activity.Log(ctx, "Выбрана операция", "операция", label, "устройство", models.DeviceFrom(ctx))
+			j.workErr = work(ctx)
+			activity.Log(ctx, "Операция в меню завершена", "операция", label, "ошибка", j.workErr)
+		})
 		return jobResult{label, j.workErr}
 	})
 }
@@ -332,7 +336,11 @@ func (j *liveJob) lines(width, height int, now time.Time) []string {
 		addDetail(j.item, 2)
 	}
 	if j.err != nil && !j.stopping {
-		addDetail(j.err.Error(), 2)
+		if s := recoverableShortfall(j.err); s != nil {
+			addDetail(fmt.Sprintf("Не хватает %d МиБ · %s. Резерв %s.", s.missingMiB(), s.phase, readableSize(s.reserve)), 3)
+		} else {
+			addDetail(j.err.Error(), 2)
+		}
 	} else if j.action != "" {
 		addDetail(j.action, 3)
 	}

@@ -25,6 +25,14 @@ func Observe(ctx context.Context, send func(Event)) context.Context {
 func Enabled(ctx context.Context) bool { return ctx.Value(key{}) != nil }
 
 func Send(ctx context.Context, event Event) {
+	switch {
+	case event.Stage != "":
+		Log(ctx, "Ход этапа", "этап", event.Stage, "реплика", event.Item, "готово", event.Done, "всего", event.Total)
+	case event.Game != "":
+		Log(ctx, event.Message, "профиль", event.Game)
+	default:
+		Log(ctx, event.Message)
+	}
 	if send, ok := ctx.Value(key{}).(func(Event)); ok {
 		send(event)
 	}
@@ -41,7 +49,9 @@ func Printf(ctx context.Context, format string, args ...any) {
 		Action(ctx, strings.TrimSpace(fmt.Sprintf(format, args...)))
 		return
 	}
-	fmt.Printf(format, args...)
+	message := fmt.Sprintf(format, args...)
+	Log(ctx, strings.TrimSpace(message))
+	fmt.Print(message)
 }
 
 type diagnostics struct{ ctx context.Context }
@@ -58,6 +68,9 @@ func (d diagnostics) Write(p []byte) (int, error) {
 func Stderr(ctx context.Context) io.Writer {
 	if Enabled(ctx) {
 		return diagnostics{ctx}
+	}
+	if JournalPath(ctx) != "" {
+		return io.MultiWriter(os.Stderr, diagnostics{ctx})
 	}
 	return os.Stderr
 }

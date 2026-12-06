@@ -93,6 +93,7 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	activity.Log(ctx, "Выбор устройства при запуске", "устройство", models.DeviceFrom(ctx))
 	if len(args) == 0 {
 		if !interactiveTerminal() {
 			fmt.Println("Для пакетной сборки используйте команду build.")
@@ -128,9 +129,14 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	speech := recorder{reference: o.reference, speaker: o.speaker}
-	defer speech.close()
-	return activity.CommandError(ctx, render(ctx, o, &speech))
+	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
+	return withRAM(ctx, func(ctx context.Context) error {
+		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
+			speech := recorder{reference: o.reference, speaker: o.speaker}
+			defer speech.close()
+			return activity.CommandError(ctx, render(ctx, o, &speech))
+		})
+	})
 }
 
 func render(ctx context.Context, o options, speech *recorder) error {

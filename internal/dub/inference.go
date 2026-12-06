@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
@@ -36,6 +37,11 @@ func infer(ctx context.Context, session *ort.DynamicAdvancedSession, args ...ten
 		return nil, err
 	}
 	defer options.Destroy()
+	if models.DeviceFrom(ctx) == models.GPU {
+		if err := options.AddRunConfigEntry("memory.enable_memory_arena_shrinkage", "gpu:0"); err != nil {
+			return nil, err
+		}
+	}
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		options.Terminate()
@@ -51,7 +57,7 @@ func infer(ctx context.Context, session *ort.DynamicAdvancedSession, args ...ten
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, err
+		return nil, speechMemoryError(ctx, err)
 	}
 	defer output[0].Destroy()
 	value, ok := output[0].(*ort.Tensor[float32])

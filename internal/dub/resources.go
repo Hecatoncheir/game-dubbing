@@ -139,23 +139,33 @@ func gpuMemory(used, available, total string) capacity {
 	u, err := strconv.ParseUint(strings.TrimSpace(used), 10, 64)
 	a, e := strconv.ParseUint(strings.TrimSpace(available), 10, 64)
 	t, totalErr := strconv.ParseUint(strings.TrimSpace(total), 10, 64)
-	if err != nil || e != nil || totalErr != nil {
+	if err != nil || e != nil || totalErr != nil || t == 0 || t > math.MaxUint64>>20 || u > t || a > t-u {
 		return capacity{}
 	}
 	return capacity{u << 20, a << 20, t << 20}
 }
 
-func readGPU(ctx context.Context) gpuReading {
+func nvidiaReadings(ctx context.Context) ([]gpuReading, error) {
 	limit, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	args := []string{"--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.free,memory.total", "--format=csv,noheader,nounits"}
-	cmd := exec.CommandContext(limit, "nvidia-smi", args...)
-	if out, err := cmd.Output(); err == nil {
-		line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	out, err := exec.CommandContext(limit, "nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.free,memory.total", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, err
+	}
+	var cards []gpuReading
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.Split(line, ",")
-		if len(f) == 6 {
-			return gpuReading{strings.TrimSpace(f[0]), number(f[1]), number(f[2]), gpuMemory(f[3], f[4], f[5])}
+		if len(f) != 6 {
+			return nil, fmt.Errorf("неверный ответ nvidia-smi")
 		}
+		cards = append(cards, gpuReading{strings.TrimSpace(f[0]), number(f[1]), number(f[2]), gpuMemory(f[3], f[4], f[5])})
+	}
+	return cards, nil
+}
+
+func readGPU(ctx context.Context) gpuReading {
+	if cards, err := nvidiaReadings(ctx); err == nil && len(cards) > 0 {
+		return cards[0]
 	}
 	devices, _ := filepath.Glob("/sys/class/drm/card[0-9]*/device/gpu_busy_percent")
 	for _, file := range devices {

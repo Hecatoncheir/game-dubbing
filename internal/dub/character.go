@@ -189,8 +189,12 @@ func (p *profile) prepareVoices(ctx context.Context) error {
 		}
 		activity.Step(ctx, voiceStage, done, len(p.Characters), name)
 		activity.Printf(ctx, "  %s\n", name)
+		r.releaseGrowingSessions(ctx)
 		err := activity.CommandError(ctx, p.prepareCharacter(ctx, name, &r))
-		if activity.Canceled(err) {
+		if activity.Canceled(err) || errors.Is(err, errVRAM) || ctx.Err() != nil {
+			if err == nil {
+				err = ctx.Err()
+			}
 			return errors.Join(append(failures, err)...)
 		}
 		if err != nil {

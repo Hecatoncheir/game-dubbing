@@ -41,6 +41,9 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	if device == models.CPU {
 		args = append(args, "-ng", "-np")
 	}
+	if _, err := gpuBudget(ctx, 1024*mib, "Whisper"); err != nil {
+		return "", err
+	}
 	out, err := exec.CommandContext(ctx, a.binary, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("распознавание %s: %w\n%s", wav, err, out)

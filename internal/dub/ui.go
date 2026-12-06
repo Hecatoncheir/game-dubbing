@@ -486,6 +486,30 @@ func doctor(ctx context.Context) error {
 	}
 	fmt.Printf("Готовность окружения · %s\n", models.DeviceFrom(ctx))
 	printEnvironment(os.Stdout, env)
+	if path := activity.JournalPath(ctx); path != "" {
+		fmt.Println("Журнал:", path)
+	}
+	info := readValue("/proc/meminfo")
+	if err := checkRAM(ctx, info, true); err != nil {
+		return err
+	}
+	ram := ramUsage(info)
+	fmt.Printf("ОЗУ · %s · %s\n", capacityLabel(ram), ramReserveLabel(ram))
+	if models.DeviceFrom(ctx) == models.GPU {
+		cards, err := nvidiaReadings(ctx)
+		if err != nil {
+			return fmt.Errorf("проверка видеопамяти: %w", err)
+		}
+		for _, card := range cards {
+			if card.memory.total == 0 {
+				return fmt.Errorf("%s: нет показаний видеопамяти", card.name)
+			}
+			if _, err := desktopReserve(); err != nil {
+				return err
+			}
+			fmt.Printf("%s · %s · %s\n", card.name, capacityLabel(card.memory), reserveLabel(card.memory))
+		}
+	}
 	if n := len(env.missing(everything)); n != 0 {
 		return fmt.Errorf("требуют подготовки: %d. Откройте меню и выберите «Окружение»", n)
 	}

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"game-dubbing/internal/dispatch"
 
@@ -22,6 +23,10 @@ import (
 )
 
 func runAllGames(ctx context.Context, dir string) error {
+	return withRAM(ctx, func(ctx context.Context) error { return processGames(ctx, dir) })
+}
+
+func processGames(ctx context.Context, dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -56,8 +61,11 @@ func runAllGames(ctx context.Context, dir string) error {
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if err := processGame(ctx, root, "build", ""); err != nil {
+		if err := processProfile(ctx, root, "build", ""); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
+			if errors.Is(err, errVRAM) || errors.Is(err, errRAM) {
+				break
+			}
 		}
 	}
 	return errors.Join(failures...)
@@ -316,6 +324,14 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
+	return withRAM(ctx, func(ctx context.Context) error { return processProfile(ctx, root, stage, steam) })
+}
+
+func processProfile(ctx context.Context, root, stage, steam string) (result error) {
+	activity.Log(ctx, "Операция с профилем", "профиль", root, "этап", stage, "устройство", models.DeviceFrom(ctx))
+	defer func() {
+		activity.Log(ctx, "Завершение операции", "профиль", root, "этап", stage, "ошибка", result)
+	}()
 	activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Проверка профиля"})
 	lock, err := os.Open(root)
 	if err != nil {
@@ -371,18 +387,11 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 		}
 	}
 	if stage != "pack" {
-		if err := p.prepareVoices(ctx); err != nil {
-			return err
+		progress := func() int {
+			return p.readyVoices() + p.Progress.Translated + p.Progress.Adapted + p.Progress.Dubbed
 		}
-		if stage == "characters" {
-			return nil
-		}
-		var asr transcriber
-		translate := lineStep{textStage, func(l lineSpec) (lineState, error) { return p.prepareText(ctx, l, &asr) }}
-		if err := p.processLines(ctx, translate); err != nil || stage == "text" {
-			return err
-		}
-		if err := p.processSpeech(ctx, stage); err != nil || stage != "build" {
+		err := resumeOnVRAM(ctx, progress, func(ctx context.Context) error { return p.processModels(ctx, stage) })
+		if err != nil || stage != "build" {
 			return err
 		}
 	}
@@ -391,12 +400,24 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 	}
 	if err := p.pack(ctx, steam); err != nil {
 		err = activity.CommandError(ctx, err)
-		if !activity.Canceled(err) {
+		if !activity.Canceled(err) && !errors.Is(context.Cause(ctx), errRAM) {
 			p.Progress.Archive = "blocked"
 		}
 		return err
 	}
 	return nil
+}
+
+func (p *profile) processModels(ctx context.Context, stage string) error {
+	if err := p.prepareVoices(ctx); err != nil || stage == "characters" {
+		return err
+	}
+	var asr transcriber
+	translate := lineStep{textStage, func(l lineSpec) (lineState, error) { return p.prepareText(ctx, l, &asr) }}
+	if err := p.processLines(ctx, translate); err != nil || stage == "text" {
+		return err
+	}
+	return p.processSpeech(ctx, stage)
 }
 
 const textStage = "Тексты"
@@ -411,8 +432,14 @@ type lineStep struct {
 func (p *profile) processSpeech(ctx context.Context, stage string) error {
 	r := recorder{timingOnly: stage == "adapt"}
 	defer r.close()
-	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) { return p.adaptLine(ctx, l, &r) }}
-	record := lineStep{audioStage, func(l lineSpec) (lineState, error) { return p.renderLine(ctx, l, &r) }}
+	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
+		r.releaseGrowingSessions(ctx)
+		return p.adaptLine(ctx, l, &r)
+	}}
+	record := lineStep{audioStage, func(l lineSpec) (lineState, error) {
+		r.releaseGrowingSessions(ctx)
+		return p.renderLine(ctx, l, &r)
+	}}
 	if stage == "build" {
 		return p.processLines(ctx, adapt, record)
 	}
@@ -463,10 +490,13 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 			if !step.needed(p.Progress.Lines[l.ID]) {
 				continue
 			}
+			start := time.Now()
 			workErr := p.runLineStep(ctx, step, l, i)
 			if err := p.save(); err != nil {
 				return errors.Join(workErr, err)
 			}
+			activity.Log(ctx, "Прогресс сохранён", "этап", step.stage, "реплика", l.ID, "состояние", p.Progress.Lines[l.ID].State,
+				"время", time.Since(start).Round(time.Millisecond), "ошибка", workErr)
 			activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
 			if workErr != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
@@ -490,7 +520,7 @@ func (p *profile) runLineStep(ctx context.Context, step lineStep, l lineSpec, in
 	}
 	if err != nil {
 		state = p.inspectLine(l, p.Progress.Lines[l.ID])
-		if !activity.Canceled(err) {
+		if !activity.Canceled(err) && !errors.Is(err, errVRAM) && ctx.Err() == nil {
 			state.State, state.Problem = "blocked", err.Error()
 			activity.Action(ctx, l.ID+" · "+err.Error())
 		}

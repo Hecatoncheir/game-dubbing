@@ -15,14 +15,24 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, finish, logErr := activity.OpenJournal(ctx)
+	if logErr != nil {
+		fmt.Fprintln(os.Stderr, "Не удалось открыть журнал:", logErr)
+	}
 	err := dub.Run(ctx, os.Args[1:])
 	stop()
+	if finish != nil {
+		finish(err)
+	}
 	if activity.Canceled(err) {
 		fmt.Fprintln(os.Stderr, "Работа остановлена. Для продолжения запустите ту же операцию.")
 		os.Exit(130)
 	}
 	if err != nil && !errors.Is(err, pflag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "Ошибка:", err)
+		if path := activity.JournalPath(ctx); path != "" {
+			fmt.Fprintln(os.Stderr, "Журнал:", path)
+		}
 		os.Exit(1)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -66,6 +68,15 @@ func capacityLabel(c capacity) string {
 	return "занято " + readableSize(c.used) + " · свободно " + readableSize(c.available)
 }
 
+func reserveLabel(memory capacity) string {
+	reserve, err := desktopReserve()
+	if err != nil {
+		return err.Error()
+	}
+	free := memory.available
+	return "резерв " + readableSize(reserve) + " · доступно моделям " + readableSize(free-min(free, reserve))
+}
+
 func (m *dashboard) resourceFooter() []string {
 	r := m.resources
 	if r == nil || m.showResources {
@@ -80,8 +91,12 @@ func (m *dashboard) resourceFooter() []string {
 		}
 		return []string{cpu, resourceBar("ОЗУ", r.ram.percent(), cells) + "  " + resourceBar("Диск", r.disk.percent(), cells)}
 	}
+	heading := "Ресурсы компьютера · M подробнее"
+	if m.device == models.GPU && r.gpu.memory.total > 0 {
+		heading += " · VRAM: " + reserveLabel(r.gpu.memory)
+	}
 	return []string{
-		paint(muted, "Ресурсы компьютера · M подробнее"),
+		paint(muted, heading),
 		resourceBar("CPU ", r.cpu, 10) + temperatureLabel(r.temp) + "     " + resourceBar("GPU", r.gpu.load, 10) + temperatureLabel(r.gpu.temp),
 		resourceBar("ОЗУ ", r.ram.percent(), 10) + "  " + capacityLabel(r.ram),
 		resourceBar("Диск", r.disk.percent(), 10) + "  " + capacityLabel(r.disk),
@@ -112,10 +127,21 @@ func (m *dashboard) resourceDetails() []string {
 		}
 	}
 	memory("ОЗУ", r.ram)
+	if r.ram.total > 0 {
+		detail(ramReserveLabel(r.ram))
+	}
 	if r.gpu.memory.total > 0 {
 		memory("Видеопамять", r.gpu.memory)
+		if m.device == models.GPU {
+			detail(reserveLabel(r.gpu.memory))
+		}
 	}
 	memory("Диск", r.disk)
 	detail(clean(r.path))
+	if m.ctx != nil {
+		if path := activity.JournalPath(m.ctx); path != "" {
+			detail("Журнал: " + path)
+		}
+	}
 	return rows
 }

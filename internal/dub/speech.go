@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"game-dubbing/internal/models"
 
@@ -18,6 +20,7 @@ var errPronunciation = errors.New("Vosk не смог произнести те�
 const voskModelDir = "vosk-model-tts-ru-0.9-multi"
 
 type recorder struct {
+	sessionRSSMiB                             uint64
 	originalText                              string
 	reference                                 string
 	speaker                                   int
@@ -28,6 +31,37 @@ type recorder struct {
 	frontend                                  *voskText
 	target                                    []float32
 	bert, vosk, encoder, converter, watermark *ort.DynamicAdvancedSession
+}
+
+// Для каждого графа задаём минимум под веса и долю остатка под промежуточные тензоры.
+type speechGraph struct {
+	session      **ort.DynamicAdvancedSession
+	path         string
+	inputs       []string
+	output       string
+	base, weight uint64
+}
+
+func (r *recorder) graphs(root string, encoderOnly bool) []speechGraph {
+	vdir := filepath.Join(root, voskModelDir)
+	odir := filepath.Join(root, "openvoice-v2")
+	var graphs []speechGraph
+	if !r.timingOnly {
+		graphs = append(graphs, speechGraph{&r.encoder, filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, "tone_embedding", 16 * mib, 1})
+	}
+	if !encoderOnly {
+		graphs = append(graphs,
+			speechGraph{&r.bert, filepath.Join(vdir, "bert", "model.onnx"), []string{"input_ids", "attention_mask", "token_type_ids"}, "logits", 640 * mib, 2},
+			speechGraph{&r.vosk, filepath.Join(vdir, "model.onnx"), []string{"input", "input_lengths", "scales", "sid", "bert"}, "wav", 200 * mib, 4},
+		)
+		if !r.timingOnly {
+			graphs = append(graphs,
+				speechGraph{&r.watermark, filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, "audio_marked", 48 * mib, 2},
+				speechGraph{&r.converter, filepath.Join(odir, "tone_converter.onnx"), nil, "", 160 * mib, 5},
+			)
+		}
+	}
+	return graphs
 }
 
 func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
@@ -42,7 +76,30 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	if err != nil {
 		return err
 	}
-	if models.DeviceFrom(ctx) == models.GPU {
+	graphs := r.graphs(root, encoderOnly)
+	if !encoderOnly && r.frontend == nil {
+		r.frontend, err = loadVoskText(filepath.Join(root, voskModelDir))
+		if err != nil {
+			return err
+		}
+	}
+	gpu := models.DeviceFrom(ctx) == models.GPU
+	var extra, weights uint64
+	if gpu {
+		// Контекст CUDA и служебные буферы библиотек находятся вне арен.
+		minimum := uint64(448 * mib)
+		for _, g := range graphs {
+			minimum += g.base
+			weights += g.weight
+		}
+		budget, err := speechBudget(ctx, minimum, 768*mib, "Загрузка моделей речи")
+		if err != nil {
+			return err
+		}
+		extra = budget - minimum
+		if g, ok := ctx.Value(vramKey{}).(*vramGuard); ok {
+			g.speech = r
+		}
 		r.releaseCUDNN, err = models.LoadCUDNN(root)
 		if err != nil {
 			return err
@@ -53,80 +110,100 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 		return fmt.Errorf("загрузка ONNX Runtime: %w", err)
 	}
 	r.initialized = true
-	opts, err := ort.NewSessionOptions()
-	if err != nil {
-		return err
-	}
-	defer opts.Destroy()
-	if err := opts.SetIntraOpNumThreads(5); err != nil {
-		return err
-	}
-	if err := opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableBasic); err != nil {
-		return err
-	}
-	if models.DeviceFrom(ctx) == models.GPU {
-		if err := enableCUDA(opts); err != nil {
-			return fmt.Errorf("%w: не удалось включить ONNX Runtime CUDA для озвучки: %w", models.ErrDeviceUnavailable, err)
-		}
-		activity.Printf(ctx, "Модели речи · GPU (CUDA)\n")
-	} else {
-		activity.Printf(ctx, "Модели речи · CPU\n")
-	}
-	vdir := filepath.Join(root, voskModelDir)
-	odir := filepath.Join(root, "openvoice-v2")
-	if !r.timingOnly {
-		r.encoder, err = ort.NewDynamicAdvancedSession(filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, []string{"tone_embedding"}, opts)
-		if err != nil || encoderOnly {
-			return err
-		}
-	}
-	r.frontend, err = loadVoskText(vdir)
-	if err != nil {
-		return err
-	}
-	graphs := []struct {
-		session **ort.DynamicAdvancedSession
-		path    string
-		inputs  []string
-		output  string
-	}{
-		{&r.bert, filepath.Join(vdir, "bert", "model.onnx"), []string{"input_ids", "attention_mask", "token_type_ids"}, "logits"},
-		{&r.vosk, filepath.Join(vdir, "model.onnx"), []string{"input", "input_lengths", "scales", "sid", "bert"}, "wav"},
-	}
+	activity.Printf(ctx, "Модели речи · %s\n", models.DeviceFrom(ctx))
 	for _, g := range graphs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		*g.session, err = ort.NewDynamicAdvancedSession(g.path, g.inputs, []string{g.output}, opts)
+		var limit uint64
+		if gpu {
+			limit = g.base + extra/weights*g.weight
+		}
+		opts, err := speechOptions(limit)
 		if err != nil {
-			return fmt.Errorf("загрузка %s: %w", g.path, err)
+			return err
+		}
+		if g.session == &r.converter {
+			*g.session, err = openToneConverter(g.path, opts)
+		} else {
+			*g.session, err = ort.NewDynamicAdvancedSession(g.path, g.inputs, []string{g.output}, opts)
+		}
+		opts.Destroy()
+		if err != nil {
+			return fmt.Errorf("загрузка %s: %w", g.path, speechMemoryError(ctx, err))
 		}
 	}
-	if ctx.Err() != nil || r.timingOnly {
-		return ctx.Err()
+	if gpu {
+		r.sessionRSSMiB = processRSSMiB()
 	}
-	r.watermark, err = ort.NewDynamicAdvancedSession(filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, []string{"audio_marked"}, opts)
-	if err != nil {
-		return err
-	}
-	r.converter, err = openToneConverter(filepath.Join(odir, "tone_converter.onnx"), opts)
-	return err
+	return nil
 }
 
-func enableCUDA(opts *ort.SessionOptions) error {
+// Длинная серия реплик разной формы накапливает рабочие буферы нативных моделей.
+// Между репликами сессии можно закрыть без потери словаря, тембра и готовой пробы Vosk.
+func (r *recorder) releaseGrowingSessions(ctx context.Context) {
+	if !r.initialized || r.sessionRSSMiB == 0 {
+		return
+	}
+	rss := processRSSMiB()
+	if rss < r.sessionRSSMiB+1024 {
+		return
+	}
+	activity.Printf(ctx, "Освобождаю рабочие буферы моделей · ОЗУ процесса %d МиБ\n", rss)
+	trimNativeMemory()
+	if processRSSMiB() >= r.sessionRSSMiB+512 {
+		r.close()
+	}
+	activity.Log(ctx, "Освобождение рабочих буферов", "rss_до_миб", rss, "rss_после_миб", processRSSMiB(), "сессии_закрыты", !r.initialized)
+}
+
+func speechOptions(limit uint64) (*ort.SessionOptions, error) {
+	opts, err := ort.NewSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	err = opts.SetIntraOpNumThreads(5)
+	if err == nil {
+		err = opts.SetGraphOptimizationLevel(ort.GraphOptimizationLevelEnableBasic)
+	}
+	if err == nil && limit > 0 {
+		err = enableCUDA(opts, limit)
+	}
+	if err != nil {
+		opts.Destroy()
+		return nil, err
+	}
+	return opts, nil
+}
+
+func enableCUDA(opts *ort.SessionOptions, limit uint64) error {
 	cuda, err := ort.NewCUDAProviderOptions()
 	if err != nil {
 		return err
 	}
 	defer cuda.Destroy()
 	if err := cuda.Update(map[string]string{
+		"gpu_mem_limit":                strconv.FormatUint(limit, 10),
 		"arena_extend_strategy":        "kSameAsRequested",
-		"cudnn_conv_algo_search":       "HEURISTIC",
+		"cudnn_conv_algo_search":       "DEFAULT",
 		"cudnn_conv_use_max_workspace": "0",
 	}); err != nil {
 		return err
 	}
-	return opts.AppendExecutionProviderCUDA(cuda)
+	if err := opts.AppendExecutionProviderCUDA(cuda); err != nil {
+		return fmt.Errorf("%w: не удалось включить ONNX Runtime CUDA: %w", models.ErrDeviceUnavailable, err)
+	}
+	return nil
+}
+
+func speechMemoryError(ctx context.Context, err error) error {
+	if models.DeviceFrom(ctx) == models.GPU {
+		text := strings.ToLower(err.Error())
+		if strings.Contains(text, "failed to allocate memory") || strings.Contains(text, "out of memory") || strings.Contains(text, "cudaerrormemoryallocation") {
+			return fmt.Errorf("%w: модели речи не поместились в бюджет GPU. Освободите видеопамять или продолжите на CPU: %w", errVRAM, err)
+		}
+	}
+	return err
 }
 
 func (r *recorder) close() {
@@ -140,7 +217,12 @@ func (r *recorder) close() {
 	}
 	if r.releaseCUDNN != nil {
 		r.releaseCUDNN()
+		r.releaseCUDNN = nil
+		trimNativeMemory()
 	}
+	r.sessionRSSMiB = 0
+	r.watermark, r.converter, r.encoder, r.vosk, r.bert = nil, nil, nil, nil, nil
+	r.initialized = false
 }
 
 func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, error) {
@@ -159,6 +241,13 @@ func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, erro
 		if err != nil {
 			return nil, err
 		}
+	}
+	// Запрос на чтение или ударение мог временно выгрузить голосовые сессии.
+	if err := r.ensureSpeech(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := speechBudget(ctx, 128*mib, 0, "Синтез Vosk"); err != nil {
+		return nil, err
 	}
 	n := int64(len(seq.tokens))
 	mask := make([]int64, n)
@@ -220,6 +309,9 @@ func (r *recorder) record(ctx context.Context, text, path string, voice []float3
 		activity.Printf(ctx, "Использую сохранённую пробу Vosk\n")
 	}
 	activity.Action(ctx, "OpenVoice V2 переносит тембр")
+	if _, err := speechBudget(ctx, 128*mib, 0, "Перенос тембра OpenVoice"); err != nil {
+		return err
+	}
 	audio, err := r.convert(ctx, voice)
 	if err != nil {
 		return err
