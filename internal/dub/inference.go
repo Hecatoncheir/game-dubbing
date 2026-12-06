@@ -48,6 +48,9 @@ func infer(ctx context.Context, session *ort.DynamicAdvancedSession, args ...ten
 	}()
 	output := []ort.Value{nil}
 	if err := session.RunWithOptions(inputs, output, options); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	defer output[0].Destroy()

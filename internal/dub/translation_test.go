@@ -77,7 +77,7 @@ func TestOfficialSubtitlePreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.inspect()
+	p.inspect(context.Background())
 	if got := needed(p, "build"); got != pakReader {
 		t.Fatalf("до импорта нужны только средства извлечения субтитров, получено %v", got)
 	}
@@ -87,7 +87,7 @@ func TestOfficialSubtitlePreparation(t *testing.T) {
 		if err := p.loadSubtitles(); err != nil {
 			t.Fatal(err)
 		}
-		p.inspect()
+		p.inspect(context.Background())
 	}
 	table("Давай пять.")
 	original := ollama

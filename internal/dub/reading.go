@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"game-dubbing/internal/activity"
 )
 
 // Держим число вместе с дробной частью, единицей измерения или знаком процента.
@@ -103,7 +105,7 @@ func (v *voskText) askReading(ctx context.Context, text string, start, end int) 
 	part := text[start:end]
 	contextLine := text[:start] + "⟦" + part + "⟧" + text[end:]
 	prompt := contextLine
-	fmt.Printf("GigaChat подбирает произношение «%s»\n", part)
+	activity.Printf(ctx, "GigaChat подбирает произношение «%s»\n", part)
 	for attempt := 0; attempt < 3; attempt++ {
 		content, err := requestChatField(ctx, "reading", instruction, prompt, 42+attempt)
 		if err != nil {

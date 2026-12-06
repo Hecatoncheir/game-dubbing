@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"game-dubbing/internal/activity"
 )
 
 const encoderSHA = "3dd4918cab90e1acf7fa5c6f7539c27710e7a3cdfba550468c5ea49399178bf7"
@@ -169,24 +171,45 @@ func (p *profile) allVoicesReady() bool {
 }
 
 func (p *profile) prepareVoices(ctx context.Context) error {
-	fmt.Printf("%s — подготовка голосов\n", p.Game)
+	activity.Printf(ctx, "%s — подготовка голосов\n", p.Game)
+	done := p.readyVoices()
+	activity.Step(ctx, voiceStage, done, len(p.Characters), "")
+	if done == len(p.Characters) {
+		return ctx.Err()
+	}
 	var r recorder
 	defer r.close()
 	var failures []error
 	for _, name := range slices.Sorted(maps.Keys(p.Characters)) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errors.Join(append(failures, err)...)
 		}
 		if p.voices[name].vector != nil {
 			continue
 		}
-		fmt.Println(" ", name)
-		if err := p.prepareCharacter(ctx, name, &r); err != nil {
-			failures = append(failures, fmt.Errorf("персонаж %s: %w", name, err))
+		activity.Step(ctx, voiceStage, done, len(p.Characters), name)
+		activity.Printf(ctx, "  %s\n", name)
+		err := activity.CommandError(ctx, p.prepareCharacter(ctx, name, &r))
+		if activity.Canceled(err) {
+			return errors.Join(append(failures, err)...)
 		}
+		if err != nil {
+			p.Progress.Characters[name] = "blocked"
+			failures = append(failures, fmt.Errorf("персонаж %s: %w", name, err))
+			activity.Action(ctx, name+" · "+err.Error())
+		} else {
+			p.Progress.Characters[name] = "ready"
+			done++
+		}
+		if err := p.save(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		activity.Step(ctx, voiceStage, done, len(p.Characters), "")
+	}
+	if err := p.inspect(ctx); err != nil {
+		return errors.Join(append(failures, err)...)
 	}
 	if !p.allVoicesReady() {
-		p.inspect()
 		for name := range p.Characters {
 			if p.voices[name].vector == nil {
 				p.Progress.Characters[name] = "blocked"

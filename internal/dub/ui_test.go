@@ -88,7 +88,7 @@ func TestMenuImportsSubtitlesBeforeCheckingChat(t *testing.T) {
 		Lines:     []lineSpec{{ID: "one"}},
 		Progress:  progress{Lines: map[string]lineState{"one": {State: "pending_translation"}}},
 	}}
-	m := &dashboard{page: stagesPage, stage: 2, library: library{
+	m := &dashboard{ctx: context.Background(), page: stagesPage, stage: 2, library: library{
 		games: []gameEntry{{root: dir, profile: p}},
 		env: environment{
 			{"repak", pakReader, true, "repak"},

@@ -1,0 +1,376 @@
+package dub
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"game-dubbing/internal/activity"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const voiceStage = "Голоса"
+const packStage = "Архив"
+const installStage = "Окружение"
+
+var workStages = []string{activity.Subtitles, voiceStage, textStage, adaptStage, audioStage, packStage, installStage}
+
+type workKey struct{ game, stage string }
+type count struct{ done, total int }
+type timingSample struct {
+	units    int
+	duration time.Duration
+}
+
+type runProgress struct {
+	label, game, stage, item, action string
+	names                            map[string]string
+	plan                             map[workKey]count
+	times                            map[string]timingSample
+	started, itemStarted, ended      time.Time
+	history                          []string
+}
+
+func newRunProgress(label, stage string, games []gameEntry) *runProgress {
+	r := &runProgress{label: label, started: time.Now(), action: "Проверка профилей", names: make(map[string]string), plan: make(map[workKey]count), times: make(map[string]timingSample)}
+	for _, g := range games {
+		p := g.profile
+		if p == nil {
+			continue
+		}
+		root := filepath.Clean(g.root)
+		r.names[root] = g.name
+		put := func(stage string, done, total int) { r.plan[workKey{root, stage}] = count{done, total} }
+		if p.Subtitles != nil && stage != "characters" && stage != "pack" {
+			missing, _ := p.missingSubtitles()
+			if stage == "subtitles" {
+				put(activity.Subtitles, 0, len(p.Subtitles.Episodes))
+			} else if len(missing) > 0 {
+				put(activity.Subtitles, 0, len(missing))
+			}
+		}
+		if stage == "subtitles" {
+			continue
+		}
+		if stage != "pack" {
+			put(voiceStage, p.readyVoices(), len(p.Characters))
+			if stage == "characters" {
+				continue
+			}
+			put(textStage, p.Progress.Translated, len(p.Lines))
+			if stage == "text" {
+				continue
+			}
+			put(adaptStage, p.Progress.Adapted, len(p.Lines))
+			if stage == "adapt" {
+				continue
+			}
+			put(audioStage, p.Progress.Dubbed, len(p.Lines))
+			if stage == "render" {
+				continue
+			}
+		}
+		total, ready := p.Package.workUnits(), 0
+		if p.Progress.Archive == "ready" {
+			ready = total
+		}
+		put(packStage, ready, total)
+	}
+	return r
+}
+
+func (r *runProgress) note(message string) {
+	message = ansi.Truncate(clean(message), 360, "…")
+	if message == "" || message == r.action {
+		return
+	}
+	r.action = message
+	if len(r.history) == 8 {
+		r.history = r.history[1:]
+	}
+	r.history = append(r.history, message)
+}
+
+func (r *runProgress) update(e activity.Event, now time.Time) {
+	if e.Game != "" {
+		r.game, r.stage, r.item = e.Game, "", ""
+		r.itemStarted = time.Time{}
+	}
+	if e.Stage != "" {
+		key := workKey{r.game, e.Stage}
+		before := r.plan[key]
+		if e.Stage == r.stage && !r.itemStarted.IsZero() && e.Done > before.done {
+			s := r.times[e.Stage]
+			s.units += e.Done - before.done
+			s.duration += now.Sub(r.itemStarted)
+			r.times[e.Stage] = s
+		}
+		r.plan[key] = count{e.Done, e.Total}
+		if r.stage != e.Stage || e.Item != "" && e.Item != r.item {
+			r.action = ""
+		}
+		r.stage, r.item, r.itemStarted = e.Stage, e.Item, time.Time{}
+		if e.Item != "" {
+			r.itemStarted = now
+		}
+	}
+	r.note(e.Message)
+}
+
+func (r *runProgress) totals(stage string) count {
+	var c count
+	for k, n := range r.plan {
+		if k.stage == stage {
+			c.done += n.done
+			c.total += n.total
+		}
+	}
+	return c
+}
+
+// Для ещё не измеренных этапов используем среднее время единицы работы этой операции.
+func (r *runProgress) remaining(now time.Time) (time.Duration, bool) {
+	var pooled timingSample
+	for _, s := range r.times {
+		pooled.units += s.units
+		pooled.duration += s.duration
+	}
+	if pooled.units == 0 {
+		return 0, false
+	}
+	var remaining time.Duration
+	for _, stage := range workStages {
+		n := r.totals(stage)
+		left := n.total - n.done
+		if left <= 0 {
+			continue
+		}
+		s := r.times[stage]
+		if s.units == 0 {
+			s = pooled
+		}
+		average := s.duration / time.Duration(s.units)
+		remaining += average * time.Duration(left)
+		if stage == r.stage && !r.itemStarted.IsZero() {
+			remaining -= min(average, now.Sub(r.itemStarted))
+		}
+	}
+	return remaining, true
+}
+
+type liveJob struct {
+	*runProgress
+	cancel         context.CancelFunc
+	once           sync.Once
+	workErr        error
+	stopping, quit bool
+	err            error
+}
+
+type liveTick struct{ job *liveJob }
+
+type terminalKey struct{}
+type terminalRequest struct {
+	cmd    *exec.Cmd
+	result chan error
+}
+
+func (j *liveJob) tick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return liveTick{j} })
+}
+
+func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(context.Context) error) tea.Cmd {
+	ctx, cancel := context.WithCancel(m.ctx)
+	progress := m.resume
+	if progress == nil {
+		progress = newRunProgress(label, stage, games)
+	}
+	m.resume = nil
+	j := &liveJob{runProgress: progress, cancel: cancel}
+	m.live, m.scroll, m.notice, m.failed = j, 0, "", false
+	send := m.send
+	ctx = activity.Observe(ctx, func(e activity.Event) { send(e) })
+	if stage == "install" {
+		ctx = context.WithValue(ctx, terminalKey{}, func(cmd *exec.Cmd) error {
+			result := make(chan error, 1)
+			send(terminalRequest{cmd, result})
+			select {
+			case err := <-result:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}
+	return tea.Batch(j.tick(), func() tea.Msg {
+		j.once.Do(func() { j.workErr = work(ctx) })
+		return jobResult{label, j.workErr}
+	})
+}
+
+func (m *dashboard) liveKey(key string) tea.Cmd {
+	j := m.live
+	if j.ended.IsZero() {
+		switch key {
+		case "esc", "ctrl+c", "q", "й":
+			j.stopping = true
+			j.quit = j.quit || key != "esc"
+			j.cancel()
+		}
+		return nil
+	}
+	switch key {
+	case "q", "й", "ctrl+c":
+		return tea.Quit
+	case "esc", "enter", "left":
+		m.live = nil
+		if j.err != nil && !j.stopping {
+			m.problem(j.err)
+		}
+	}
+	return nil
+}
+
+func clockText(d time.Duration) string {
+	s := int(max(0, d.Seconds()))
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%02d:%02d", s/60, s%60)
+}
+
+func liveMeter(label string, n count, width int, active bool) string {
+	if label == adaptStage {
+		label = "Текст дубляжа"
+	}
+	mark := "  "
+	if active {
+		mark = paint(accent, "› ")
+	}
+	pct := 0
+	if n.total > 0 {
+		pct = min(100, max(0, n.done*100/n.total))
+	}
+	value := fmt.Sprintf("%d/%d  %3d%%", n.done, n.total, pct)
+	labelWidth := max(1, min(13, width-ansi.StringWidth(value)-8))
+	label = ansi.Truncate(label, labelWidth, "…")
+	cells := max(1, min(36, width-labelWidth-4-ansi.StringWidth(value)))
+	filled := cells * pct / 100
+	return mark + label + strings.Repeat(" ", labelWidth-ansi.StringWidth(label)+1) + paint(accent, strings.Repeat("━", filled)) + paint(muted, strings.Repeat("─", cells-filled)) + " " + value
+}
+
+func (j *liveJob) lines(width, height int, now time.Time) []string {
+	end := now
+	if !j.ended.IsZero() {
+		end = j.ended
+	}
+	elapsed := "Прошло " + clockText(end.Sub(j.started))
+	eta := "Осталось · идёт замер"
+	if d, ok := j.remaining(now); ok {
+		if d > 0 {
+			eta = "Осталось ≈ " + clockText(time.Duration(math.Ceil(d.Seconds()))*time.Second)
+		} else {
+			eta = "Осталось · уточняется"
+		}
+	}
+	title := j.label
+	if name := j.names[j.game]; len(j.names) > 1 && name != "" {
+		title += " · " + name
+	}
+	switch {
+	case !j.ended.IsZero():
+		eta = "Готово"
+		if j.stopping {
+			eta = "Остановлено"
+		} else if j.err != nil {
+			eta = "Ошибка"
+		}
+	case j.stopping:
+		eta = "Остановка…"
+	}
+	if width < 38 && j.ended.IsZero() && !j.stopping && eta == "Осталось · идёт замер" {
+		eta = "Осталось …"
+	}
+	rows := []string{paint(accent, clean(title)), elapsed + "   " + eta}
+	current := j.stage
+	if current == "" {
+		current = "Подготовка"
+	}
+	heading := "Сейчас"
+	if !j.ended.IsZero() {
+		heading = "Результат"
+	}
+	var meters []string
+	columnWidth := width
+	wide := width >= 76 && height >= 8
+	if wide {
+		columnWidth = min(45, width/2)
+	}
+	for _, stage := range workStages {
+		c := j.totals(stage)
+		if c.total > 0 {
+			meters = append(meters, liveMeter(stage, c, columnWidth, stage == j.stage && j.ended.IsZero()))
+		}
+	}
+	details := []string{paint(accent, heading) + " · " + current}
+	detailWidth := width
+	if wide {
+		detailWidth = width - columnWidth - 4
+	}
+	addDetail := func(text string, limit int) {
+		lines := strings.Split(ansi.Wrap(clean(text), detailWidth, "/"), "\n")
+		details = append(details, lines[:min(len(lines), limit)]...)
+	}
+	if j.item != "" {
+		addDetail(j.item, 2)
+	}
+	if j.err != nil && !j.stopping {
+		addDetail(j.err.Error(), 2)
+	} else if j.action != "" {
+		addDetail(j.action, 3)
+	}
+	if wide {
+		rows = append(rows, "")
+		left := append([]string{paint(accent, "Ход этапов")}, meters...)
+		for i := 0; i < max(len(left), len(details)); i++ {
+			var a, b string
+			if i < len(left) {
+				a = ansi.Truncate(left[i], columnWidth, "…")
+			}
+			if i < len(details) {
+				b = details[i]
+			}
+			rows = append(rows, a+strings.Repeat(" ", columnWidth-ansi.StringWidth(a))+paint(muted, "  │ ")+b)
+		}
+	} else {
+		// В низком окне оставляем текущий счётчик рядом с действием.
+		if len(rows)+len(details)+len(meters) > height {
+			if j.stage != "" {
+				c := j.totals(j.stage)
+				rows = append(rows, liveMeter(j.stage, c, width, j.ended.IsZero()))
+				details = details[1:]
+			}
+		} else {
+			rows = append(rows, meters...)
+		}
+		rows = append(rows, details...)
+	}
+	history := j.history
+	if len(history) > 0 && history[len(history)-1] == j.action {
+		history = history[:len(history)-1]
+	}
+	space := height - len(rows) - 2
+	if space > 0 && len(history) > 0 {
+		rows = append(rows, "", paint(muted, "Последние действия"))
+		for _, s := range history[max(0, len(history)-space):] {
+			rows = append(rows, paint(muted, "  "+s))
+		}
+	}
+	return rows
+}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
+	"game-dubbing/internal/activity"
 	"game-dubbing/internal/dispatch"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
@@ -39,7 +41,9 @@ func scanLibrary(ctx context.Context) tea.Msg {
 		g := gameEntry{root: filepath.Join("Games", d.Name()), name: d.Name()}
 		g.profile, g.err = readProfile(g.root, "status")
 		if g.err == nil {
-			g.profile.inspect()
+			if err := g.profile.inspect(ctx); err != nil {
+				return library{err: err}
+			}
 			g.name = g.profile.Game
 		}
 		l.games = append(l.games, g)
@@ -107,6 +111,13 @@ type dashboard struct {
 	failed              bool
 	recheckNeeds        needs
 	steps               []installStep
+	send                func(tea.Msg)
+	live                *liveJob
+	resume              *runProgress
+	resources           *resourceSample
+	resourceRead        sync.Mutex
+	showResources       bool
+	resourceScroll      int
 }
 
 func interactiveTerminal() bool {
@@ -117,14 +128,32 @@ func runUI(ctx context.Context) error {
 	if !interactiveTerminal() {
 		return fmt.Errorf("для меню нужен интерактивный терминал. Используйте doctor для проверки или build для сборки всех игр")
 	}
-	_, err := tea.NewProgram(&dashboard{ctx: ctx, loading: true}, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithoutSignalHandler()).Run()
+	ctx, cancel := context.WithCancel(ctx)
+	m := &dashboard{ctx: ctx, loading: true}
+	defer func() {
+		cancel()
+		// Дожидаемся завершения запущенного nvidia-smi перед выходом из меню.
+		m.resourceRead.Lock()
+		m.resourceRead.Unlock()
+	}()
+	program := tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithoutSignalHandler())
+	m.send = program.Send
+	_, err := program.Run()
+	if j := m.live; j != nil {
+		j.cancel()
+		// Внешний сигнал может завершить меню до сохранения состояния обработчиком.
+		j.once.Do(func() {})
+		if j.workErr != nil && !activity.Canceled(j.workErr) {
+			return j.workErr
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err
 }
 
-func (m *dashboard) Init() tea.Cmd { return m.scan() }
+func (m *dashboard) Init() tea.Cmd { return tea.Batch(m.scan(), m.measureResources()) }
 func (m *dashboard) scan() tea.Cmd {
 	m.loading = true
 	ctx := m.ctx
@@ -134,19 +163,6 @@ func (m *dashboard) scan() tea.Cmd {
 type jobResult struct {
 	label string
 	err   error
-}
-
-// На время операции терминал принадлежит обработчику. В нём видны вывод моделей
-// и запрос пароля sudo. После завершения Bubble Tea возвращает меню.
-type terminalTask struct{ work func() error }
-
-func (t terminalTask) Run() error        { return t.work() }
-func (terminalTask) SetStdin(io.Reader)  {}
-func (terminalTask) SetStdout(io.Writer) {}
-func (terminalTask) SetStderr(io.Writer) {}
-
-func job(label string, work func() error) tea.Cmd {
-	return tea.Exec(terminalTask{func() error { fmt.Println("\n" + clean(label)); return work() }}, func(err error) tea.Msg { return jobResult{label, err} })
 }
 
 func (m *dashboard) current() *gameEntry {
@@ -175,12 +191,14 @@ func (m *dashboard) requirements(stage string) needs {
 }
 
 func (m *dashboard) problem(err error) {
+	m.resume = nil
 	m.notice = err.Error()
 	m.failed = true
 	m.page, m.scroll = problemPage, 0
 }
 
 func (m *dashboard) offer(missing environment) {
+	m.resume = nil
 	steps, err := installPlan(missing)
 	if err != nil {
 		m.problem(err)
@@ -203,14 +221,15 @@ func (m *dashboard) start() tea.Cmd {
 		m.offer(missing)
 		return nil
 	}
-	ctx := m.ctx
+	games := m.games
+	label := "Полная сборка всех игр"
+	if g := m.current(); g != nil {
+		games = []gameEntry{*g}
+		label = g.name + " · " + s.label
+	}
 	if scope == pakReader && s.id != "subtitles" {
 		m.recheckNeeds = pakReader
-		games := m.games
-		if g := m.current(); g != nil {
-			games = []gameEntry{*g}
-		}
-		return job("Подготовка официальных субтитров", func() error {
+		return m.startLive(label, s.id, games, func(ctx context.Context) error {
 			for _, g := range games {
 				if g.profile != nil && needed(g.profile, s.id) == pakReader {
 					if err := processGame(ctx, g.root, missingSubtitleStage, ""); err != nil {
@@ -223,9 +242,9 @@ func (m *dashboard) start() tea.Cmd {
 	}
 	if g := m.current(); g != nil {
 		root := g.root
-		return job(g.name+" · "+s.label, func() error { return processGame(ctx, root, s.id, "") })
+		return m.startLive(label, s.id, games, func(ctx context.Context) error { return processGame(ctx, root, s.id, "") })
 	}
-	return job("Полная сборка всех игр", func() error { return runAllGames(ctx, "Games") })
+	return m.startLive(label, s.id, games, func(ctx context.Context) error { return runAllGames(ctx, "Games") })
 }
 
 func (m *dashboard) open() tea.Cmd {
@@ -256,7 +275,7 @@ func (m *dashboard) open() tea.Cmd {
 		if m.page == stagesPage {
 			m.recheckNeeds = m.requirements(m.availableStages()[m.stage].id)
 		}
-		return job("Подготовка окружения", func() error { return runInstall(m.ctx, steps) })
+		return m.startLive("Подготовка окружения", "install", nil, func(ctx context.Context) error { return runInstall(ctx, steps) })
 	}
 	return nil
 }
@@ -327,19 +346,88 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 
 func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case resourceTick:
+		return m, m.measureResources()
+	case resourceSample:
+		m.resources = &msg
+		return m, nextResourceTick()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case library:
 		return m, m.afterScan(msg)
+	case activity.Event:
+		if m.live != nil {
+			m.live.update(msg, time.Now())
+		}
+	case terminalRequest:
+		return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
+			msg.result <- err
+			return nil
+		})
+	case liveTick:
+		if msg.job == m.live && m.live.ended.IsZero() {
+			return m, m.live.tick()
+		}
 	case jobResult:
-		m.failed = msg.err != nil
-		m.notice = msg.label + " · готово"
-		if m.failed {
+		j := m.live
+		if j == nil {
+			return m, nil
+		}
+		j.ended, j.err = time.Now(), msg.err
+		j.cancel()
+		if msg.err != nil && !activity.Canceled(msg.err) {
+			j.stopping, j.quit = false, false
+		}
+		if j.quit {
+			return m, tea.Quit
+		}
+		if j.stopping || msg.err != nil {
 			m.recheckNeeds = 0
-			m.problem(msg.err)
+		} else if m.recheckNeeds != 0 {
+			if j.stage != installStage {
+				m.resume = j.runProgress
+				m.resume.ended = time.Time{}
+			}
+			m.notice, m.live = msg.label+" · готово", nil
 		}
 		return m, m.scan()
 	case tea.KeyMsg:
+		key := msg.String()
+		if key == "m" || key == "ь" {
+			m.showResources = !m.showResources
+			m.resourceScroll = 0
+			return m, nil
+		}
+		if m.showResources {
+			switch key {
+			case "esc", "left", "enter":
+				m.showResources = false
+			case "up", "k":
+				m.resourceScroll = max(0, m.resourceScroll-1)
+			case "down", "j":
+				m.resourceScroll = min(m.resourceScroll+1, max(0, len(m.resourceDetails())-m.bodyHeight()))
+			case "q", "й", "ctrl+c":
+				m.showResources = false
+				if m.live != nil {
+					return m, m.liveKey(key)
+				}
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		if m.live != nil {
+			return m, m.liveKey(msg.String())
+		}
+		if m.loading && m.resume != nil {
+			switch msg.String() {
+			case "q", "й", "ctrl+c":
+				return m, tea.Quit
+			case "esc":
+				m.resume, m.recheckNeeds = nil, 0
+				m.notice = "Операция остановлена"
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "й", "ctrl+c":
 			return m, tea.Quit

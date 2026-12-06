@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 
+	"game-dubbing/internal/activity"
 	ort "github.com/yalue/onnxruntime_go"
 	"gonum.org/v1/gonum/dsp/fourier"
 )
@@ -42,7 +43,7 @@ func openToneConverter(path string, opts *ort.SessionOptions) (*ort.DynamicAdvan
 
 func readVoice(ctx context.Context, path string) ([]float32, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1", "-af", "aresample=resampler=soxr", "-ar", "22050", "-f", "f32le", "pipe:1")
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = activity.Stderr(ctx)
 	raw, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("чтение голоса: %w", err)
@@ -59,7 +60,7 @@ func writeVoice(ctx context.Context, path string, audio []float32) error {
 	}
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", "22050", "-ac", "1", "-i", "pipe:0", "-c:a", "pcm_s16le", path)
 	cmd.Stdin = &pcm
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = activity.Stderr(ctx)
 	return cmd.Run()
 }
 

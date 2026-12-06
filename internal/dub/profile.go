@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"game-dubbing/internal/dispatch"
@@ -311,37 +312,44 @@ func (p *profile) file(dir, name string) string {
 }
 func (p *profile) save() error {
 	// Редактируется только узел progress: комментарии и порядок авторских настроек сохраняются.
-	root := p.document.Content[0]
+	document := p.document
+	root := *document.Content[0]
+	root.Content = slices.Clone(root.Content)
+	document.Content = []*yaml.Node{&root}
 	var next yaml.Node
 	if err := next.Encode(p.Progress); err != nil {
 		return err
 	}
-	var old *yaml.Node
+	var index int
 	for i := 0; i < len(root.Content); i += 2 {
 		if root.Content[i].Value == "progress" {
-			old = root.Content[i+1]
+			index = i + 1
 			break
 		}
 	}
-	if old != nil {
+	if index != 0 {
 		var previous progress
-		if old.Decode(&previous) == nil && reflect.DeepEqual(previous, p.Progress) {
+		if root.Content[index].Decode(&previous) == nil && reflect.DeepEqual(previous, p.Progress) {
 			return nil
 		}
-		*old = next
+		root.Content[index] = &next
 	} else {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "progress"}, &next)
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(&p.document); err != nil {
+	if err := enc.Encode(&document); err != nil {
 		return err
 	}
 	if err := enc.Close(); err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(p.root, "spec.yaml"), buf.Bytes())
+	if err := atomicWrite(filepath.Join(p.root, "spec.yaml"), buf.Bytes()); err != nil {
+		return err
+	}
+	p.document = document
+	return nil
 }
 func signature(fields ...any) string {
 	data, err := json.Marshal(fields)

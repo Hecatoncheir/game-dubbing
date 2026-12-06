@@ -16,6 +16,7 @@ import (
 
 	"game-dubbing/internal/dispatch"
 
+	"game-dubbing/internal/activity"
 	"github.com/spf13/pflag"
 )
 
@@ -27,6 +28,9 @@ func runAllGames(ctx context.Context, dir string) error {
 	var roots []string
 	var failures []error
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -36,8 +40,12 @@ func runAllGames(ctx context.Context, dir string) error {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
 			continue
 		}
-		p.inspect()
-		p.report()
+		if !activity.Enabled(ctx) {
+			if err := p.inspect(ctx); err != nil {
+				return errors.Join(append(failures, err)...)
+			}
+			p.report()
+		}
 		roots = append(roots, root)
 	}
 	if len(roots)+len(failures) == 0 {
@@ -45,7 +53,7 @@ func runAllGames(ctx context.Context, dir string) error {
 	}
 	for _, root := range roots {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return errors.Join(append(failures, ctx.Err())...)
 		}
 		if err := processGame(ctx, root, "build", ""); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
@@ -230,13 +238,16 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	return s
 }
 
-func (p *profile) inspect() {
+func (p *profile) inspect(ctx context.Context) error {
 	p.inspectVoices()
-	old := p.Progress.Lines
-	p.Progress.Lines = map[string]lineState{}
+	lines := make(map[string]lineState, len(p.Lines))
 	for _, l := range p.Lines {
-		p.Progress.Lines[l.ID] = p.inspectLine(l, old[l.ID])
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lines[l.ID] = p.inspectLine(l, p.Progress.Lines[l.ID])
 	}
+	p.Progress.Lines = lines
 	p.summarize()
 	p.Progress.Archive = "pending"
 	if p.allVoicesReady() && p.Progress.Pending == 0 && p.Progress.ArchiveInput != "" && p.Progress.ArchiveInput == p.archiveInput() {
@@ -245,6 +256,7 @@ func (p *profile) inspect() {
 			p.Progress.Archive = "ready"
 		}
 	}
+	return ctx.Err()
 }
 
 func (p *profile) sourceText(id string) (string, error) {
@@ -269,6 +281,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	}
 	r.speaker = p.Characters[l.Character].Speaker
 	o := options{text: p.spokenText(text), reference: p.file(p.Paths.Original, l.ID+".wav"), output: p.file(p.Paths.Translate, l.ID+".wav")}
+	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker).load()
 	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
 		return lineState{}, err
 	}
@@ -298,6 +311,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
+	activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Проверка профиля"})
 	lock, err := os.Open(root)
 	if err != nil {
 		return err
@@ -313,7 +327,9 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 	if stage == "subtitles" {
 		return p.importSubtitles(ctx, steam, p.Subtitles.Episodes)
 	}
-	p.inspect()
+	if err := p.inspect(ctx); err != nil {
+		return err
+	}
 	if stage == missingSubtitleStage {
 		_, err := p.importMissingSubtitles(ctx, steam)
 		return err
@@ -328,7 +344,9 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 		}
 	}
 	err = p.processStages(ctx, stage, steam)
-	p.report()
+	if !activity.Enabled(ctx) && ctx.Err() == nil {
+		p.report()
+	}
 	return errors.Join(err, p.save())
 }
 
@@ -342,7 +360,9 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 			if err := p.loadSubtitles(); err != nil {
 				return err
 			}
-			p.inspect()
+			if err := p.inspect(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	if stage != "pack" {
@@ -353,29 +373,22 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 			return nil
 		}
 		var asr transcriber
-		if err := p.processLines(ctx, textStage, func(l lineSpec) (lineState, error) { return p.prepareText(ctx, l, &asr) }); err != nil {
+		translate := lineStep{textStage, func(l lineSpec) (lineState, error) { return p.prepareText(ctx, l, &asr) }}
+		if err := p.processLines(ctx, translate); err != nil || stage == "text" {
 			return err
 		}
-		if stage == "text" {
-			return nil
-		}
-		r := recorder{timingOnly: stage == "adapt"}
-		defer r.close()
-		if err := p.processLines(ctx, adaptStage, func(l lineSpec) (lineState, error) { return p.adaptLine(ctx, l, &r) }); err != nil || stage == "adapt" {
+		if err := p.processSpeech(ctx, stage); err != nil || stage != "build" {
 			return err
-		}
-		if err := p.processLines(ctx, audioStage, func(l lineSpec) (lineState, error) { return p.renderLine(ctx, l, &r) }); err != nil {
-			return err
-		}
-		if stage == "render" {
-			return nil
 		}
 	}
 	if !p.allVoicesReady() || p.Progress.Pending != 0 {
 		return fmt.Errorf("для упаковки нужны все голоса и реплики, осталось озвучить %d", p.Progress.Pending)
 	}
 	if err := p.pack(ctx, steam); err != nil {
-		p.Progress.Archive = "blocked"
+		err = activity.CommandError(ctx, err)
+		if !activity.Canceled(err) {
+			p.Progress.Archive = "blocked"
+		}
 		return err
 	}
 	return nil
@@ -385,34 +398,98 @@ const textStage = "Тексты"
 const adaptStage = "Текст для дубляжа"
 const audioStage = "Озвучка"
 
-func (p *profile) processLines(ctx context.Context, stage string, work func(lineSpec) (lineState, error)) error {
-	fmt.Printf("%s — %s\n", p.Game, stage)
+type lineStep struct {
+	stage string
+	run   func(lineSpec) (lineState, error)
+}
+
+func (p *profile) processSpeech(ctx context.Context, stage string) error {
+	r := recorder{timingOnly: stage == "adapt"}
+	defer r.close()
+	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) { return p.adaptLine(ctx, l, &r) }}
+	record := lineStep{audioStage, func(l lineSpec) (lineState, error) { return p.renderLine(ctx, l, &r) }}
+	if stage == "build" {
+		return p.processLines(ctx, adapt, record)
+	}
+	if err := p.processLines(ctx, adapt); err != nil || stage == "adapt" {
+		return err
+	}
+	return p.processLines(ctx, record)
+}
+
+func (step lineStep) needed(s lineState) bool {
+	if s.State == "blocked" {
+		return true
+	}
+	switch step.stage {
+	case textStage:
+		return !s.Translated
+	case adaptStage:
+		return !s.Adapted
+	default:
+		return s.State != "ready"
+	}
+}
+
+func (p *profile) lineCount(stage string) int {
+	switch stage {
+	case textStage:
+		return p.Progress.Translated
+	case adaptStage:
+		return p.Progress.Adapted
+	default:
+		return p.Progress.Dubbed
+	}
+}
+
+func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
+	names := make([]string, len(steps))
+	for i, step := range steps {
+		names[i] = step.stage
+		activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
+	}
+	activity.Printf(ctx, "%s — %s\n", p.Game, strings.Join(names, " → "))
 	var failures []error
 	for i, l := range p.Lines {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		old := p.Progress.Lines[l.ID]
-		if old.State == "ready" || stage == textStage && old.Translated && old.State != "blocked" || stage == adaptStage && old.Adapted && old.State != "blocked" {
-			continue
-		}
-		fmt.Printf("  [%d/%d] %s · %s\n", i+1, len(p.Lines), l.Character, l.ID)
-		state, err := work(l)
-		if err == nil && state.State == "blocked" {
-			err = errors.New(state.Problem)
-		}
-		if err != nil {
-			state = p.inspectLine(l, p.Progress.Lines[l.ID])
-			state.State, state.Problem = "blocked", err.Error()
-			failures = append(failures, fmt.Errorf("%s: %w", l.ID, err))
-		}
-		p.Progress.Lines[l.ID] = state
-		p.summarize()
-		if err := p.save(); err != nil {
-			return err
+		for _, step := range steps {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(failures, err)...)
+			}
+			if !step.needed(p.Progress.Lines[l.ID]) {
+				continue
+			}
+			workErr := p.runLineStep(ctx, step, l, i)
+			if err := p.save(); err != nil {
+				return errors.Join(workErr, err)
+			}
+			activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), "")
+			if workErr != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
+				break
+			}
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (p *profile) runLineStep(ctx context.Context, step lineStep, l lineSpec, index int) error {
+	activity.Step(ctx, step.stage, p.lineCount(step.stage), len(p.Lines), l.Character+" · "+l.ID)
+	activity.Printf(ctx, "  [%d/%d] %s · %s · %s\n", index+1, len(p.Lines), step.stage, l.Character, l.ID)
+	state, err := step.run(l)
+	err = activity.CommandError(ctx, err)
+	if err == nil && state.State == "blocked" {
+		err = errors.New(state.Problem)
+	}
+	if err != nil {
+		state = p.inspectLine(l, p.Progress.Lines[l.ID])
+		if !activity.Canceled(err) {
+			state.State, state.Problem = "blocked", err.Error()
+			activity.Action(ctx, l.ID+" · "+err.Error())
+		}
+	}
+	p.Progress.Lines[l.ID] = state
+	p.summarize()
+	return err
 }
 
 func (p *profile) importSubtitles(ctx context.Context, steam string, episodes []int) error {

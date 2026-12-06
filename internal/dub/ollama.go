@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"game-dubbing/internal/activity"
 )
 
 const model = "hf.co/ai-sage/GigaChat3.1-10B-A1.8B-GGUF:Q4_K_M"
@@ -49,7 +51,7 @@ func postChat(ctx context.Context, payload map[string]any) (string, error) {
 	if !errors.Is(err, missingModel) {
 		return result.Message.Content, err
 	}
-	fmt.Println("Ollama загружает", model)
+	activity.Printf(ctx, "Ollama загружает %s\n", model)
 	if err = pullGigaChat(ctx); err != nil {
 		return "", err
 	}

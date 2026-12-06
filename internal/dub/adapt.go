@@ -6,13 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+
+	"game-dubbing/internal/activity"
 )
 
 type timedPhrase struct {
 	text    string
 	seconds float64
+	voice   []float32
 }
 
 const timingTolerance = 0.10
@@ -70,7 +75,7 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 		if err != nil {
 			return timedPhrase{}, err
 		}
-		return timedPhrase{r.frontend.readingFor(text), float64(len(voice)) / voiceRate}, nil
+		return timedPhrase{r.frontend.readingFor(text), float64(len(voice)) / voiceRate, voice}, nil
 	}
 	best, err := adaptSubtitle(ctx, subtitle, line.Exact, ref.seconds(), measure)
 	if err != nil {
@@ -80,13 +85,16 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 	if err := atomicWrite(output, []byte(best.text+"\n")); err != nil {
 		return lineState{}, err
 	}
-	fmt.Printf("Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
+	activity.Printf(ctx, "Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
 	old := p.Progress.Lines[line.ID]
 	old.AdaptSource = p.adaptationKey(line, subtitle, original)
+	if err := p.preview(line.ID, best.text, old.AdaptSource, r.speaker).save(best.voice); err != nil {
+		activity.Printf(ctx, "Пробу Vosk не удалось сохранить: %v\n", err)
+	}
 	return p.inspectLine(line, old), nil
 }
 
-const adaptationRules = "Ты редактор русского дубляжа. В поле line дай одну произносимую реплику на русском, которая умещается в указанное время при естественном темпе. Сохрани смысл, отрицания, факты, числа, имена и тон. Сохрани обращение на ты или вы и число адресатов. Убери актёрские ремарки и обозначения шумов. Запиши числа словами, имена — по звучанию. Если исходная формулировка уже подходит, верни её. Без добавления новых подробностей, слов-паразитов, пояснений или вариантов."
+const adaptationRules = "Ты редактор русского дубляжа. В поле line дай одну произносимую реплику на русском, которая умещается в указанное время при естественном темпе. Сохрани смысл, отрицания, факты, числа, имена и тон. Сохрани обращение на ты или вы и число адресатов. Убери актёрские ремарки и обозначения шумов. Запиши числа словами, имена — по звучанию. Длительность и количество слогов — служебные данные, исключи их из ответа. Если исходная формулировка уже подходит, верни её. Без добавления новых подробностей, слов-паразитов, пояснений или вариантов."
 
 // Проверяем пары форм одного повелительного глагола: вернитесь/вернись, слушайте/слушай.
 func changesAddress(source, candidate string) bool {
@@ -120,12 +128,25 @@ func faithfulAdaptation(ctx context.Context, subtitle, text string) (bool, error
 		return false, nil
 	}
 	const rules = "Сверь русский субтитр и предложенный дубль по смыслу. Длительность уже проверена. В поле verdict верни только да или нет. Да — если сохранены факты, имена, числа, отрицания, тон, адресат и форма обращения (ты/вы, один человек/группа). Допустимы более краткая фраза, запись чисел словами и удаление непроизносимых ремарок. Нет — если есть новая мысль, потеря смысла или смена лица/обращения."
+	activity.Action(ctx, "GigaChat сверяет смысл и форму обращения")
 	content, err := requestChatField(ctx, "verdict", rules, "Субтитр: "+subtitle+"\nПредложенный дубль: "+text, 42)
 	if err != nil {
 		return false, err
 	}
 	var reply struct{ Verdict string }
 	return json.Unmarshal([]byte(content), &reply) == nil && strings.EqualFold(strings.TrimSpace(reply.Verdict), "да"), nil
+}
+
+var numericLiteral = regexp.MustCompile(`\p{N}+(?:[.,:]\p{N}+)*`)
+
+func addsNumber(subtitle, candidate string) bool {
+	source := numericLiteral.FindAllString(strings.ReplaceAll(subtitle, ",", "."), -1)
+	for _, n := range numericLiteral.FindAllString(strings.ReplaceAll(candidate, ",", "."), -1) {
+		if !slices.Contains(source, n) {
+			return true
+		}
+	}
+	return false
 }
 
 func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target float64, measure func(string) (timedPhrase, error)) (timedPhrase, error) {
@@ -149,7 +170,7 @@ func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target floa
 	base := fmt.Sprintf("Русский субтитр: %s\nДлительность оригинала: %.3f с.", subtitle, target)
 	var feedback string
 	for attempt := 0; attempt < 3; attempt++ {
-		fmt.Printf("  GigaChat готовит текст на %.3f с, попытка %d\n", target, attempt+1)
+		activity.Printf(ctx, "  GigaChat готовит текст на %.3f с, попытка %d\n", target, attempt+1)
 		prompt := base + feedback + best.timingHint(target)
 		if attempt == 0 && hasDirections {
 			prompt += "\nДля первого замера выпиши дословно произносимые слова исходного субтитра, удалив ремарки."
@@ -164,6 +185,10 @@ func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target floa
 			continue
 		}
 		text := strings.TrimSpace(reply.Line)
+		if addsNumber(subtitle, text) {
+			feedback = "\nПредыдущий вариант содержит постороннее число. Не включай в реплику замеры времени или число слогов."
+			continue
+		}
 		if !seen[text] {
 			take, err := measure(text)
 			if errors.Is(err, errPronunciation) {

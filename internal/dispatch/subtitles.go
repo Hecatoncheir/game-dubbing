@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"game-dubbing/internal/activity"
 	"game-dubbing/internal/unreal"
 )
 
@@ -375,6 +376,7 @@ func Import(ctx context.Context, steam, dest string, episodes []int, samples map
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	activity.Step(ctx, activity.Subtitles, 0, len(episodes), "Архивы игры")
 	if err = unpack(ctx, steam, tmp, episodes); err != nil {
 		return err
 	}
@@ -390,7 +392,8 @@ func Import(ctx context.Context, steam, dest string, episodes []int, samples map
 		}
 		catalogs[filepath.Base(dir)] = rows
 	}
-	for _, ep := range episodes {
+	for i, ep := range episodes {
+		activity.Step(ctx, activity.Subtitles, i, len(episodes), fmt.Sprintf("Эпизод %d", ep))
 		rows, err := episodeRows(ctx, tmp, ep, catalogs, samples[ep])
 		if err != nil {
 			return err
@@ -406,7 +409,8 @@ func Import(ctx context.Context, steam, dest string, episodes []int, samples map
 				incomplete++
 			}
 		}
-		fmt.Printf("Эпизод %d · строк из игры %d · без полного текста %d · добавлено %d · %s\n", ep, len(rows), incomplete, added, name)
+		activity.Printf(ctx, "Эпизод %d · строк из игры %d · без полного текста %d · добавлено %d · %s\n", ep, len(rows), incomplete, added, name)
+		activity.Step(ctx, activity.Subtitles, i+1, len(episodes), "")
 	}
 	return nil
 }

@@ -6,6 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
+
+	"game-dubbing/internal/activity"
 )
 
 const whisperRevision = "197887742188b0ca0368e350b6815e57a80e1375"
@@ -52,7 +55,7 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	fmt.Println("Сборка whisper-cli для локального распознавания речи…")
+	activity.Printf(ctx, "Сборка whisper-cli для локального распознавания речи…\n")
 	steps := [][]string{
 		{"-E", "tar", "xzf", filepath.Join(root, archive)},
 		{"-S", "whisper.cpp-" + whisperRevision, "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_SDL2=OFF"},
@@ -65,6 +68,9 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 	}
 	for _, args := range steps {
 		cmd := exec.CommandContext(ctx, "cmake", args...)
+		// Make, Ninja и компиляторы должны завершиться до удаления каталога сборки.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if len(out) > 3000 {

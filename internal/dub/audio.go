@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+
+	"game-dubbing/internal/activity"
 )
 
 type wavInfo struct {
@@ -22,7 +24,7 @@ func (w wavInfo) seconds() float64 { return float64(w.Frames) / float64(w.Rate) 
 func probe(ctx context.Context, path string) (wavInfo, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
 		"-show_entries", "stream=sample_rate,time_base,duration_ts,channels", "-of", "json", "-i", path)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = activity.Stderr(ctx)
 	data, err := cmd.Output()
 	if err != nil {
 		return wavInfo{}, fmt.Errorf("чтение %s: %w", path, err)
@@ -43,7 +45,7 @@ func probe(ctx context.Context, path string) (wavInfo, error) {
 
 func runAudioTool(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = activity.Stderr(ctx)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}

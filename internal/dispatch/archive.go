@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"game-dubbing/internal/activity"
 )
 
 var chunkName = regexp.MustCompile(`^pakchunk([0-9]+)-WindowsNoEditor(?:_[0-9]+)?(_P)?\.pak$`)
@@ -69,6 +71,7 @@ func unpack(ctx context.Context, steam, tmp string, episodes []int) error {
 			args = append(args, "-i", "Dispatch/Plugins/DispatchEp"+target+"/Content/Story/Sequences/")
 		}
 		args = append(args, filepath.Join(paks, f.Name()))
+		activity.Action(ctx, "Извлечение субтитров из "+f.Name())
 		cmd := exec.CommandContext(ctx, exe, args...)
 		output, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {

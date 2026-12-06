@@ -8,14 +8,19 @@ import (
 	"os/signal"
 	"syscall"
 
+	"game-dubbing/internal/activity"
 	"game-dubbing/internal/dub"
 	"github.com/spf13/pflag"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := dub.Run(ctx, os.Args[1:])
 	stop()
+	if activity.Canceled(err) {
+		fmt.Fprintln(os.Stderr, "Работа остановлена. Для продолжения запустите ту же операцию.")
+		os.Exit(130)
+	}
 	if err != nil && !errors.Is(err, pflag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "Ошибка:", err)
 		os.Exit(1)

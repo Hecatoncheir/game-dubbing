@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"game-dubbing/internal/activity"
 	"game-dubbing/internal/models"
 )
 
@@ -80,7 +81,7 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 	}
 	official := p.references.Russian(id, source)
 	if official == "" && p.needsTranscript(id, source, hash) {
-		fmt.Println("  Распознавание", id)
+		activity.Printf(ctx, "  Распознавание %s\n", id)
 		source, err = a.recognize(ctx, wav, p.SourceLanguage)
 		if err != nil {
 			return lineState{}, err
@@ -99,13 +100,13 @@ func (p *profile) prepareText(ctx context.Context, l lineSpec, a *transcriber) (
 	}
 	text = official
 	if text == "" {
-		fmt.Println("  Перевод", id)
+		activity.Printf(ctx, "  Перевод %s\n", id)
 		text, err = translate(ctx, source)
 		if err != nil {
 			return lineState{}, err
 		}
 	} else {
-		fmt.Println("  Официальный субтитр", id)
+		activity.Printf(ctx, "  Официальный субтитр %s\n", id)
 	}
 	if err = atomicWrite(path, []byte(text+"\n")); err != nil {
 		return lineState{}, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"game-dubbing/internal/activity"
 	"io"
 	"net/http"
 	"os"
@@ -200,6 +201,9 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	online, hasModel := ollamaStatus(ctx)
 	platform := runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
 	cfg, ffmpegErr := exec.CommandContext(ctx, "ffmpeg", "-buildconf").CombinedOutput()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ffmpegReady := ffmpegErr == nil
 	conf := string(cfg)
 	e := environment{
@@ -238,6 +242,11 @@ type installStep struct {
 func terminalCommand(args ...string) installStep {
 	return installStep{strings.Join(args, " "), func(ctx context.Context) error {
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		// sudo передаёт прерывание менеджеру пакетов и ждёт завершения транзакции.
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+		if run, ok := ctx.Value(terminalKey{}).(func(*exec.Cmd) error); ok {
+			return run(cmd)
+		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}}
@@ -335,10 +344,12 @@ func runInstall(ctx context.Context, steps []installStep) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fmt.Printf("\n[%d/%d] %s\n", i+1, len(steps), s.label)
-		if err := s.run(ctx); err != nil {
+		activity.Step(ctx, installStage, i, len(steps), s.label)
+		activity.Printf(ctx, "\n[%d/%d] %s\n", i+1, len(steps), s.label)
+		if err := activity.CommandError(ctx, s.run(ctx)); err != nil {
 			return fmt.Errorf("%s: %w", s.label, err)
 		}
+		activity.Step(ctx, installStage, i+1, len(steps), "")
 	}
 	return nil
 }

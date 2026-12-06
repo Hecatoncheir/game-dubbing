@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"game-dubbing/internal/activity"
 	"github.com/spf13/pflag"
 )
 
 type options struct {
 	reference, output, text, previous string
 	speaker                           int
+	voice                             []float32
 }
 
 func parseArgs(args []string) (options, error) {
@@ -101,7 +103,7 @@ func Run(ctx context.Context, args []string) error {
 	}
 	speech := recorder{reference: o.reference, speaker: o.speaker}
 	defer speech.close()
-	return render(ctx, o, &speech)
+	return activity.CommandError(ctx, render(ctx, o, &speech))
 }
 
 func render(ctx context.Context, o options, speech *recorder) error {
@@ -112,7 +114,7 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Оригинал        %.5f с\n", ref.seconds())
+	activity.Printf(ctx, "Оригинал        %.5f с\n", ref.seconds())
 	dir, err := os.MkdirTemp(filepath.Dir(o.output), ".dispatch-dub-")
 	if err != nil {
 		return err
@@ -121,7 +123,7 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	recording := o.previous
 	if recording == "" {
 		recording = filepath.Join(dir, "voice.wav")
-		if err := speech.record(ctx, o.text, recording); err != nil {
+		if err := speech.record(ctx, o.text, recording, o.voice); err != nil {
 			return err
 		}
 	}
@@ -130,11 +132,12 @@ func render(ctx context.Context, o options, speech *recorder) error {
 		return err
 	}
 	spoken := speech.frontend.readingFor(o.text)
-	fmt.Printf("Исходная фраза  %.3f с  %s\n", audio.seconds(), spoken)
+	activity.Printf(ctx, "Исходная фраза  %.3f с  %s\n", audio.seconds(), spoken)
+	activity.Action(ctx, "Rubber Band подгоняет длительность")
 	if err := fit(ctx, recording, ref, dir, o.output); err != nil {
 		return err
 	}
-	fmt.Printf("Озвучено «%s». Изменение темпа %+.2f %%. Сохранено %d отсчётов в %s.\n",
+	activity.Printf(ctx, "Озвучено «%s». Изменение темпа %+.2f %%. Сохранено %d отсчётов в %s.\n",
 		spoken, (audio.seconds()/ref.seconds()-1)*100, ref.Frames, o.output)
 	return nil
 }

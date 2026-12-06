@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"game-dubbing/internal/activity"
 )
 
 const exampleSpec = `version: 1
@@ -96,6 +99,12 @@ func TestCachedDubMustMatchPreparedWords(t *testing.T) {
 			t.Errorf("произнесено %q: состояние %+v", spoken, got)
 		}
 	}
+	if err := os.Remove(p.file(p.Paths.Translate, "one.wav")); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.inspectLine(l, old); got.State != "pending_dub" || !got.Adapted {
+		t.Fatalf("после удаления WAV нужна только озвучка: %+v", got)
+	}
 }
 
 func TestPronunciationsMatchWholeWords(t *testing.T) {
@@ -157,6 +166,50 @@ func TestPreparationBarriers(t *testing.T) {
 	}
 }
 
+func TestSpeechStagesResumePreparedLine(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		want  []string
+	}{
+		{"build", []string{audioStage + "/hero · s/one", adaptStage + "/hero · s/two"}},
+		{"adapt", []string{adaptStage + "/hero · s/two"}},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			root := t.TempDir()
+			spec := strings.Replace(exampleSpec, "package:", "  - {id: s/two, character: hero}\npackage:", 1)
+			spec += "    - {format: wav, target: Audio/two.wav, line: s/two}\n"
+			for path, content := range map[string]string{
+				"spec.yaml": spec, "original/s/one.wav": "образец", "original/s/two.wav": "образец",
+				"translate_text/s/one.txt": "Раз", "translate_text/s/two.txt": "Два",
+				"translate_text_for_dub/s/one.txt": "Раз",
+			} {
+				if err := atomicWrite(filepath.Join(root, path), []byte(content)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := readProfile(root, tc.stage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.inspect(context.Background())
+			// Обе операции завершатся ошибкой до загрузки моделей.
+			t.Setenv("PATH", t.TempDir())
+			var started []string
+			ctx := activity.Observe(context.Background(), func(e activity.Event) {
+				if e.Item != "" {
+					started = append(started, e.Stage+"/"+e.Item)
+				}
+			})
+			if err := p.processSpeech(ctx, tc.stage); err == nil {
+				t.Fatal("ожидалась ошибка подготовки образцов")
+			}
+			if !slices.Equal(started, tc.want) {
+				t.Fatalf("запущены %v, ожидались %v", started, tc.want)
+			}
+		})
+	}
+}
+
 func TestTranscriptOwnership(t *testing.T) {
 	p := profile{spec: spec{SourceLanguage: "en", Progress: progress{Transcripts: map[string]transcriptState{"line": {Text: signature("Hi"), Audio: "old", Language: "en"}}}}}
 	for _, tc := range []struct {
@@ -184,7 +237,7 @@ func TestCastBeforeLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.inspect()
+	p.inspect(context.Background())
 	if p.Progress.Total != 0 || p.Progress.Percent != 0 || p.Characters["hero"].Fingerprint != "hero.json" {
 		t.Fatal(p.Progress)
 	}

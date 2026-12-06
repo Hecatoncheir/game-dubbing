@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"game-dubbing/internal/activity"
 )
 
 func (p *profile) archiveInput() string {
@@ -77,7 +79,15 @@ func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
 	return data, nil
 }
 
-func (p *profile) packedData(ctx context.Context, steam string, f packedFile) ([]byte, error) {
+func (s packageSpec) workUnits() int {
+	total := len(s.Files)
+	for _, file := range s.Files {
+		total += len(file.Samples) + len(file.Timelines)
+	}
+	return total
+}
+
+func (p *profile) packedData(ctx context.Context, steam string, f packedFile, track func(int, string)) ([]byte, error) {
 	if f.Format == "wav" {
 		return os.ReadFile(p.file(p.Paths.Translate, f.Line+".wav"))
 	}
@@ -87,6 +97,8 @@ func (p *profile) packedData(ctx context.Context, steam string, f packedFile) ([
 	}
 	voices := map[string]encodedVoice{}
 	for sample, id := range f.Samples {
+		track(len(voices), f.Target)
+		activity.Action(ctx, "Кодирование дорожки "+id)
 		ref, err := probe(ctx, p.file(p.Paths.Original, id+".wav"))
 		if err != nil {
 			return nil, err
@@ -104,6 +116,8 @@ func (p *profile) packedData(ctx context.Context, steam string, f packedFile) ([
 		}
 		defer os.RemoveAll(dir)
 		for sample, t := range f.Timelines {
+			track(len(voices), f.Target)
+			activity.Action(ctx, "Сведение дорожки "+sample)
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -114,13 +128,17 @@ func (p *profile) packedData(ctx context.Context, steam string, f packedFile) ([
 			voices[sample] = v
 		}
 	}
+	track(len(voices), f.Target)
+	activity.Action(ctx, "Запись банка в архив")
 	return replaceBank(original, voices)
 }
 
 func (p *profile) pack(ctx context.Context, steam string) error {
 	output := p.file(p.Paths.Dist, p.Package.Archive)
+	total := p.Package.workUnits()
 	if p.Progress.Archive == "ready" {
-		fmt.Println("Архив готов:", output)
+		activity.Step(ctx, packStage, total, total, "")
+		activity.Printf(ctx, "Архив готов: %s\n", output)
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
@@ -133,11 +151,14 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	z := zip.NewWriter(tmp)
+	done := 0
+	track := func(parts int, item string) { activity.Step(ctx, packStage, done+parts, total, item) }
 	for _, f := range p.Package.Files {
+		track(0, f.Target)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data, err := p.packedData(ctx, steam, f)
+		data, err := p.packedData(ctx, steam, f, track)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.Target, err)
 		}
@@ -147,10 +168,22 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = w.Write(data); err != nil {
-			return err
+		for len(data) > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			chunk := min(len(data), 1<<20)
+			if _, err = w.Write(data[:chunk]); err != nil {
+				return err
+			}
+			data = data[chunk:]
+		}
+		done += 1 + len(f.Samples) + len(f.Timelines)
+		if done < total {
+			track(0, "")
 		}
 	}
+	activity.Action(ctx, "Завершение записи ZIP")
 	if err = z.Close(); err != nil {
 		return err
 	}
@@ -161,12 +194,16 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = os.Rename(tmp.Name(), output); err != nil {
 		return err
 	}
 	p.Progress.ArchiveInput = p.archiveInput()
 	p.Progress.ArchiveHash = hash
 	p.Progress.Archive = "ready"
-	fmt.Println("Собран архив:", output)
+	activity.Step(ctx, packStage, total, total, "")
+	activity.Printf(ctx, "Собран архив: %s\n", output)
 	return nil
 }

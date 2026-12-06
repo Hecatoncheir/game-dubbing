@@ -9,6 +9,7 @@ import (
 
 	"game-dubbing/internal/models"
 
+	"game-dubbing/internal/activity"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
@@ -28,6 +29,7 @@ type recorder struct {
 }
 
 func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
+	activity.Action(ctx, "Загрузка моделей речи")
 	var root string
 	var err error
 	if r.timingOnly {
@@ -107,6 +109,7 @@ func (r *recorder) close() {
 }
 
 func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, error) {
+	activity.Action(ctx, "Vosk синтезирует речь")
 	seq, err := r.frontend.encodeForSpeech(ctx, text)
 	if err != nil {
 		return nil, err
@@ -150,7 +153,7 @@ func (r *recorder) ensureSpeech(ctx context.Context) error {
 	return r.startErr
 }
 
-func (r *recorder) record(ctx context.Context, text, path string) error {
+func (r *recorder) record(ctx context.Context, text, path string, voice []float32) error {
 	if err := r.ensureSpeech(ctx); err != nil {
 		return err
 	}
@@ -161,10 +164,16 @@ func (r *recorder) record(ctx context.Context, text, path string) error {
 			return err
 		}
 	}
-	voice, err := r.synthesize(ctx, text)
-	if err != nil {
-		return err
+	if voice == nil {
+		var err error
+		voice, err = r.synthesize(ctx, text)
+		if err != nil {
+			return err
+		}
+	} else {
+		activity.Printf(ctx, "Использую сохранённую пробу Vosk\n")
 	}
+	activity.Action(ctx, "OpenVoice V2 переносит тембр")
 	audio, err := r.convert(ctx, voice)
 	if err != nil {
 		return err

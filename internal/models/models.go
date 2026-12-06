@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"game-dubbing/internal/activity"
 )
 
 type artifact struct {
@@ -85,6 +87,9 @@ func install(root string, a artifact, src io.Reader) error {
 func prepare(ctx context.Context, root string, b bundle) error {
 	var missing []artifact
 	for _, a := range b.files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if digest(filepath.Join(root, a.path)) != a.sha {
 			missing = append(missing, a)
 		}
@@ -92,7 +97,7 @@ func prepare(ctx context.Context, root string, b bundle) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	fmt.Println("Загрузка", b.url)
+	activity.Printf(ctx, "Загрузка %s\n", b.url)
 	client := http.Client{Timeout: 20 * time.Minute}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.url, nil)
 	if err != nil {
@@ -124,6 +129,9 @@ func prepare(ctx context.Context, root string, b bundle) error {
 		return err
 	}
 	for _, a := range missing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		f, err := z.Open(a.entry)
 		if err != nil {
 			return err

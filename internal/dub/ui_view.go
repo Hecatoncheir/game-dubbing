@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
@@ -54,15 +55,19 @@ func archiveLabel(s string) string {
 	}
 }
 
-func profileMeters(p *profile) []string {
-	s := p.Progress
+func (p *profile) readyVoices() int {
 	ready := 0
-	for _, state := range s.Characters {
+	for _, state := range p.Progress.Characters {
 		if state == "ready" {
 			ready++
 		}
 	}
-	return []string{meter("Голоса", ready, len(s.Characters)), meter("Переводы", s.Translated, s.Total), meter("Текст дубляжа", s.Adapted, s.Total), meter("Озвучка", s.Dubbed, s.Total)}
+	return ready
+}
+
+func profileMeters(p *profile) []string {
+	s := p.Progress
+	return []string{meter("Голоса", p.readyVoices(), len(s.Characters)), meter("Переводы", s.Translated, s.Total), meter("Текст дубляжа", s.Adapted, s.Total), meter("Озвучка", s.Dubbed, s.Total)}
 }
 func profileDetails(p *profile) []string {
 	s := p.Progress
@@ -90,7 +95,7 @@ func option(label string, on bool) string {
 	return "  " + label
 }
 
-func (m *dashboard) bodyHeight() int { return max(1, m.height-6) }
+func (m *dashboard) bodyHeight() int { return max(1, m.height-6-len(m.resourceFooter())) }
 func (m *dashboard) bodyWidth() int  { return max(1, min(108, m.width-4)) }
 func (m *dashboard) menuLines() []string {
 	if len(m.games) == 0 {
@@ -157,6 +162,12 @@ func (m *dashboard) menuLines() []string {
 }
 
 func (m *dashboard) pageLines() []string {
+	if m.showResources {
+		return m.resourceDetails()
+	}
+	if m.live != nil {
+		return m.live.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
+	}
 	if m.loading {
 		return []string{paint(accent, "Проверяю профили, программы и модели…")}
 	}
@@ -204,13 +215,18 @@ func (m *dashboard) View() string {
 		return ""
 	}
 	if m.height < 8 || m.width < 28 {
+		if m.live != nil {
+			return ansi.Truncate("Операция · Esc остановить", m.width, "…")
+		}
 		return ansi.Truncate("Увеличьте окно · Q выход", m.width, "…")
 	}
 	w := m.bodyWidth()
 	line := func(s string) string { return "  " + ansi.Truncate(s, w, "…") }
 	rule := line(paint(muted, strings.Repeat("─", w)))
 	status := ""
-	if !m.loading && m.env != nil {
+	if m.live != nil {
+		status = "  ·  ход операции"
+	} else if !m.loading && m.env != nil {
 		n := len(m.env.missing(everything))
 		status = "  ·  окружение готово"
 		if n > 0 {
@@ -219,18 +235,26 @@ func (m *dashboard) View() string {
 	}
 	rows := []string{line(paint(accent, "Русская озвучка") + paint(muted, status)), rule}
 	body := m.pageLines()
-	start := min(m.scroll, max(0, len(body)-m.bodyHeight()))
+	scroll := m.scroll
+	if m.showResources {
+		scroll = m.resourceScroll
+	}
+	start := min(scroll, max(0, len(body)-m.bodyHeight()))
 	for _, s := range body[start:min(len(body), start+m.bodyHeight())] {
 		rows = append(rows, line(s))
 	}
-	for len(rows) < m.height-4 {
+	footer := m.resourceFooter()
+	for len(rows) < m.height-4-len(footer) {
 		rows = append(rows, "")
+	}
+	for _, s := range footer {
+		rows = append(rows, line(s))
 	}
 	note := m.notice
 	if note == "" && !m.loading && len(m.env.missing(everything)) > 0 {
 		note = "Откройте окружение (Tab), чтобы подготовить компоненты."
 	}
-	if m.page == problemPage {
+	if m.page == problemPage || m.live != nil || m.showResources {
 		note = ""
 	}
 	style := muted
@@ -265,6 +289,20 @@ func (m *dashboard) View() string {
 		case installPage:
 			keys = "Enter да · Esc отмена"
 		}
+	}
+	if j := m.live; j != nil {
+		keys = "Esc остановить   Q / Ctrl+C сохранить и выйти"
+		if !j.ended.IsZero() {
+			keys = "Enter назад   Q выход"
+			if j.err != nil && !j.stopping {
+				keys = "Enter подробнее   Q выход"
+			}
+		}
+	}
+	if m.showResources {
+		keys = "↑↓ список   M / Esc назад   Q выход"
+	} else if len(footer) < 4 {
+		keys = "M ресурсы  " + keys
 	}
 	rows = append(rows, line(keys))
 	return strings.Join(rows, "\n")
