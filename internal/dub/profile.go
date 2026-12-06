@@ -52,18 +52,20 @@ type packageSpec struct {
 	Files   []packedFile
 }
 type lineState struct {
-	State             string `yaml:"state"`
-	Translated        bool   `yaml:"translated"`
-	Adapted           bool   `yaml:"adapted,omitempty"`
-	AdaptSource       string `yaml:"adaptation_input_sha256,omitempty"`
-	Official          bool   `yaml:"has_official_subtitle,omitempty"`
-	Input             string `yaml:"input_sha256,omitempty"`
-	Audio             string `yaml:"wav_sha256,omitempty"`
-	Words             string `yaml:"spoken_text_sha256,omitempty"`
-	PhoneticSpelling  bool   `yaml:"phonetic_spelling,omitempty"`
-	TranslationSource string `yaml:"translation_source_sha256,omitempty"`
-	GeneratedText     string `yaml:"generated_translation_sha256,omitempty"`
-	Problem           string `yaml:"problem,omitempty"`
+	MaxSpeed          float64 `yaml:"max_speech_speed,omitempty"`
+	Reviewed          bool    `yaml:"listened,omitempty"`
+	State             string  `yaml:"state"`
+	Translated        bool    `yaml:"translated"`
+	Adapted           bool    `yaml:"adapted,omitempty"`
+	AdaptSource       string  `yaml:"adaptation_input_sha256,omitempty"`
+	Official          bool    `yaml:"has_official_subtitle,omitempty"`
+	Input             string  `yaml:"input_sha256,omitempty"`
+	Audio             string  `yaml:"wav_sha256,omitempty"`
+	Words             string  `yaml:"spoken_text_sha256,omitempty"`
+	PhoneticSpelling  bool    `yaml:"phonetic_spelling,omitempty"`
+	TranslationSource string  `yaml:"translation_source_sha256,omitempty"`
+	GeneratedText     string  `yaml:"generated_translation_sha256,omitempty"`
+	Problem           string  `yaml:"problem,omitempty"`
 }
 type progress struct {
 	Total, Translated, Adapted, Dubbed, Pending int

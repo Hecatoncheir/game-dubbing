@@ -52,7 +52,10 @@ func runAudioTool(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-func stretch(ctx context.Context, source, fitted string, frames int, rate int) error {
+func (o options) stretch(ctx context.Context, source, fitted string, input, frames, rate int) error {
+	if o.maxSpeed != nil {
+		*o.maxSpeed = max(*o.maxSpeed, float64(input)/float64(frames))
+	}
 	return runAudioTool(ctx, "rubberband", "-q", "-3", "-D", fmt.Sprintf("%.12f", float64(frames)/float64(rate)), source, fitted)
 }
 
@@ -97,7 +100,7 @@ func fit(ctx context.Context, path string, ref wavInfo, dir string, o options) e
 		err = runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", source,
 			"-af", fmt.Sprintf("apad=whole_len=%d", ref.Frames), "-c:a", "pcm_s16le", fitted)
 	} else {
-		err = stretch(ctx, source, fitted, int(ref.Frames), ref.Rate)
+		err = o.stretch(ctx, source, fitted, int(info.Frames), int(ref.Frames), ref.Rate)
 	}
 	if err != nil {
 		return err

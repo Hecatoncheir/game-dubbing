@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"game-dubbing/internal/dispatch"
@@ -77,15 +76,17 @@ func runGame(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
 		f.PrintDefaults()
 	}
-	stage := f.String("stage", "build", "Этап: status, subtitles, characters, text, adapt, render, pack или build")
+	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, text, adapt, render, pack или build")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|subtitles|characters|text|adapt|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|text|adapt|render|pack|build]")
 	}
 	switch *stage {
+	case "review":
+		return printReview(ctx, f.Arg(0))
 	case "status", "subtitles", "characters", "text", "adapt", "render", "pack", "build":
 	default:
 		return fmt.Errorf("неизвестный этап %q", *stage)
@@ -185,7 +186,6 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		return lineState{State: "blocked", Problem: err.Error(), GeneratedText: old.GeneratedText, TranslationSource: old.TranslationSource, AdaptSource: old.AdaptSource}
 	}
 	s := translationState(text, p.references.Russian(l.ID, english), old)
-	c := p.Characters[l.Character]
 	original, err := fileDigest(p.file(p.Paths.Original, l.ID+".wav"))
 	if err != nil {
 		s.State = "blocked"
@@ -218,14 +218,10 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	if !s.Adapted || voice.vector == nil {
 		s.Input, s.Audio, s.Words = old.Input, old.Audio, old.Words
 		s.PhoneticSpelling = old.PhoneticSpelling
+		s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
 		return s
 	}
-	// Смена алгоритма ритма или ударений обновляет WAV при следующей озвучке.
-	l.Exact = l.Exact || s.Official
-	s.Input = signature("vosk-0.9/openvoice-v2/rhythm-stress-1", model, encoderSHA, l, english, prepared, original, voice.referenceHash, voice.fingerprintHash, c.Speaker)
-	if spoken := p.spokenText(prepared); spoken != prepared {
-		s.Input = signature(s.Input, spoken)
-	}
+	s.Input = p.renderInput(l, english, prepared, original, s.Official)
 	if old.Input != s.Input || old.Audio == "" || old.Words == "" {
 		return s
 	}
@@ -244,7 +240,18 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	s.Words = words
 	s.PhoneticSpelling = old.PhoneticSpelling
 	s.State = "ready"
+	s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
 	return s
+}
+
+func (p *profile) renderInput(l lineSpec, english, prepared, original string, official bool) string {
+	voice := p.voices[l.Character]
+	l.Exact = l.Exact || official
+	input := signature("vosk-0.9/openvoice-v2/rhythm-stress-1", model, encoderSHA, l, english, prepared, original, voice.referenceHash, voice.fingerprintHash, p.Characters[l.Character].Speaker)
+	if spoken := p.spokenText(prepared); spoken != prepared {
+		return signature(input, spoken)
+	}
+	return input
 }
 
 func (p *profile) inspect(ctx context.Context) error {
@@ -284,25 +291,12 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	if text == "" {
 		return lineState{}, errors.New("нет подготовленного текста для дубляжа")
 	}
-	r.target = p.voices[l.Character].vector
-	if r.target == nil {
-		return lineState{}, fmt.Errorf("не подготовлен голос %s", l.Character)
-	}
-	r.speaker = p.Characters[l.Character].Speaker
-	o := options{text: p.spokenText(text), reference: p.file(p.Paths.Original, l.ID+".wav"), output: p.file(p.Paths.Translate, l.ID+".wav")}
-	o.english, err = p.sourceText(l.ID)
+	output := p.file(p.Paths.Translate, l.ID+".wav")
+	spoken, speed, err := p.recordTake(ctx, l, text, output, r)
 	if err != nil {
 		return lineState{}, err
 	}
-	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker, o.english).load()
-	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
-		return lineState{}, err
-	}
-	if err := render(ctx, o, r); err != nil {
-		return lineState{}, err
-	}
 	words := p.file(p.Paths.Translate, l.ID+".txt")
-	spoken := r.frontend.readingFor(o.text)
 	if err = atomicWrite(words, []byte(spoken+"\n")); err != nil {
 		return lineState{}, err
 	}
@@ -310,7 +304,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	if s.Input == "" {
 		return s, fmt.Errorf("не удалось подтвердить исходные файлы %s", l.ID)
 	}
-	s.Audio, err = fileDigest(o.output)
+	s.Audio, err = fileDigest(output)
 	if err != nil {
 		return s, err
 	}
@@ -320,7 +314,34 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	}
 	s.State = "ready"
 	s.PhoneticSpelling = spoken != text
+	s.MaxSpeed, s.Reviewed = speed, false
+	if speed >= reviewSpeed {
+		activity.Printf(ctx, "Требуют прослушивания · %s · %.2f×\n", l.ID, speed)
+	}
 	return s, nil
+}
+
+func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, r *recorder) (string, float64, error) {
+	r.target = p.voices[l.Character].vector
+	if r.target == nil {
+		return "", 0, fmt.Errorf("не подготовлен голос %s", l.Character)
+	}
+	r.speaker = p.Characters[l.Character].Speaker
+	speed := 1.0
+	o := options{maxSpeed: &speed, text: p.spokenText(text), reference: p.file(p.Paths.Original, l.ID+".wav"), output: output}
+	var err error
+	o.english, err = p.sourceText(l.ID)
+	if err != nil {
+		return "", 0, err
+	}
+	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker, o.english).load()
+	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
+		return "", 0, err
+	}
+	if err := render(ctx, o, r); err != nil {
+		return "", 0, err
+	}
+	return r.frontend.readingFor(o.text), speed, nil
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
@@ -333,23 +354,28 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 		activity.Log(ctx, "Завершение операции", "профиль", root, "этап", stage, "ошибка", result)
 	}()
 	activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Проверка профиля"})
-	lock, err := os.Open(root)
+	p, lock, err := lockProfile(root, stage)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("профиль занят: %w", err)
-	}
-	p, err := readProfile(root, stage)
-	if err != nil {
-		return err
-	}
 	if stage == "subtitles" {
 		return p.importSubtitles(ctx, steam, p.Subtitles.Episodes)
 	}
 	if err := p.inspect(ctx); err != nil {
 		return err
+	}
+	if speeds, err := p.loggedSpeeds(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		activity.Printf(ctx, "Не удалось прочитать старые замеры темпа: %v\n", err)
+	} else {
+		for id, speed := range speeds {
+			s := p.Progress.Lines[id]
+			s.MaxSpeed = speed
+			p.Progress.Lines[id] = s
+		}
 	}
 	if stage == missingSubtitleStage {
 		_, err := p.importMissingSubtitles(ctx, steam)

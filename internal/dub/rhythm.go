@@ -270,7 +270,7 @@ func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 			if err := writePCM(source, take); err != nil {
 				return err
 			}
-			if err := stretch(ctx, source, fitted, sizes[i], ref.Rate); err != nil {
+			if err := o.stretch(ctx, source, fitted, s.length(), sizes[i], ref.Rate); err != nil {
 				return err
 			}
 			var err error

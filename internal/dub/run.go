@@ -15,6 +15,7 @@ import (
 )
 
 type options struct {
+	maxSpeed                                   *float64
 	reference, output, text, previous, english string
 	speaker                                    int
 	voice                                      []float32

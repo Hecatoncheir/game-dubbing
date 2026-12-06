@@ -37,7 +37,7 @@ func TestDeviceSelection(t *testing.T) {
 		}
 	}
 	m := &dashboard{ctx: ctx}
-	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("п")}
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("в")}
 	if _, cmd := m.Update(key); cmd == nil || m.device != models.CPU || !m.loading {
 		t.Fatal("не применён выбор CPU")
 	}

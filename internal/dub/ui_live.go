@@ -166,6 +166,7 @@ func (r *runProgress) remaining(now time.Time) (time.Duration, bool) {
 }
 
 type liveJob struct {
+	operation string
 	*runProgress
 	cancel         context.CancelFunc
 	once           sync.Once
@@ -193,7 +194,7 @@ func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(
 		progress = newRunProgress(label, stage, games)
 	}
 	m.resume = nil
-	j := &liveJob{runProgress: progress, cancel: cancel}
+	j := &liveJob{operation: stage, runProgress: progress, cancel: cancel}
 	m.live, m.scroll, m.notice, m.failed = j, 0, "", false
 	send := m.send
 	ctx = activity.Observe(ctx, func(e activity.Event) { send(e) })
@@ -237,6 +238,10 @@ func (m *dashboard) liveKey(key string) tea.Cmd {
 	case "esc", "enter", "left":
 		m.live = nil
 		if j.err != nil && !j.stopping {
+			if j.operation == previewStage && m.review != nil {
+				m.page, m.scroll, m.notice, m.failed = reviewEditPage, 0, j.err.Error(), true
+				return nil
+			}
 			m.problem(j.err)
 		}
 	}

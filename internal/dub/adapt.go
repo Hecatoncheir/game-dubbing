@@ -22,6 +22,14 @@ type timedPhrase struct {
 
 const timingTolerance = 0.10
 
+type subtitleMode int
+
+const (
+	adaptWording subtitleMode = iota
+	preferOfficial
+	keepExact
+)
+
 func (t timedPhrase) timingHint(target float64) string {
 	if t.seconds <= 0 {
 		return ""
@@ -79,9 +87,18 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 		if err != nil {
 			return timedPhrase{}, err
 		}
+		if !audibleProbe(voice) {
+			return timedPhrase{}, fmt.Errorf("%w: в пробе Vosk нет слышимого сигнала", errPronunciation)
+		}
 		return timedPhrase{r.frontend.readingFor(text), float64(len(voice)) / voiceRate, voice}, nil
 	}
-	best, err := adaptSubtitle(ctx, subtitle, line.Exact, ref.seconds(), measure)
+	mode := adaptWording
+	if line.Exact {
+		mode = keepExact
+	} else if subtitle == p.references.Russian(line.ID, r.originalText) {
+		mode = preferOfficial
+	}
+	best, err := adaptSubtitle(ctx, subtitle, mode, ref.seconds(), measure)
 	if err != nil {
 		return lineState{}, err
 	}
@@ -96,6 +113,20 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 		activity.Printf(ctx, "Пробу Vosk не удалось сохранить: %v\n", err)
 	}
 	return p.inspectLine(line, old), nil
+}
+
+// Суммарно 10 мс сигнала громче −50 дБ исключают пустую пробу и одиночный щелчок.
+func audibleProbe(voice []float32) bool {
+	n := 0
+	for _, x := range voice {
+		if x > 0.0031623 || x < -0.0031623 {
+			n++
+			if n >= voiceRate/100 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const adaptationRules = "Ты редактор русского дубляжа. В поле line дай одну произносимую реплику на русском, которая умещается в указанное время при естественном темпе. Сохрани смысл, отрицания, факты, числа, имена и тон. Сохрани обращение на ты или вы и число адресатов. Убери актёрские ремарки и обозначения шумов. Запиши числа словами, имена — по звучанию. Длительность и количество слогов — служебные данные, исключи их из ответа. Если исходная формулировка уже подходит, верни её. Без добавления новых подробностей, слов-паразитов, пояснений или вариантов."
@@ -153,8 +184,8 @@ func addsNumber(subtitle, candidate string) bool {
 	return false
 }
 
-func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target float64, measure func(string) (timedPhrase, error)) (timedPhrase, error) {
-	if exact {
+func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, target float64, measure func(string) (timedPhrase, error)) (timedPhrase, error) {
+	if mode == keepExact {
 		return measure(subtitle)
 	}
 	var best timedPhrase
@@ -167,6 +198,10 @@ func adaptSubtitle(ctx context.Context, subtitle string, exact bool, target floa
 			return best, err
 		}
 		if err == nil {
+			if mode == preferOfficial && take.seconds > 0 && take.seconds <= target {
+				activity.Printf(ctx, "Официальный субтитр помещается: %.3f из %.3f с. Сохраняю формулировку.\n", take.seconds, target)
+				return take, nil
+			}
 			best = take
 			seen[subtitle], seen[take.text] = true, true
 		}

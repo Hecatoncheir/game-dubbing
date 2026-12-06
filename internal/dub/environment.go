@@ -68,7 +68,7 @@ func needed(p *profile, stage string) needs {
 			}
 			if !s.Adapted {
 				n |= timing
-				if !line.Exact {
+				if !line.Exact && !p.canTryOfficial(line.ID, s) {
 					n |= chat
 				}
 			}
@@ -91,6 +91,25 @@ func needed(p *profile, stage string) needs {
 		n |= chat
 	}
 	return n
+}
+
+func (p *profile) canTryOfficial(id string, s lineState) bool {
+	if !s.Official {
+		return false
+	}
+	source, err := p.sourceText(id)
+	if err != nil {
+		return false
+	}
+	official := p.references.Russian(id, source)
+	if official == "" || strings.ContainsAny(official, "()[]{}") {
+		return false
+	}
+	if !s.Translated {
+		return true
+	}
+	text, err := readTextFile(p.file(p.Paths.TranslateText, id+".txt"))
+	return err == nil && text == official
 }
 
 // При недоступном GigaChat меню проверяет словарь лишь для игр с оставшейся озвучкой.

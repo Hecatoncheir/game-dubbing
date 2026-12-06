@@ -18,7 +18,7 @@ func TestAdaptSubtitleMeasuresCandidates(t *testing.T) {
 		}
 		return timedPhrase{text: text, seconds: seconds}, nil
 	}
-	got, err := adaptSubtitle(context.Background(), "(Строго.) Давайте, оставайтесь собранными.", false, 1.25, measure)
+	got, err := adaptSubtitle(context.Background(), "(Строго.) Давайте, оставайтесь собранными.", adaptWording, 1.25, measure)
 	if err != nil || got.text != "Соберитесь!" || len(*prompts) != 4 || !strings.Contains((*prompts)[0], "1.250") || !strings.Contains((*prompts)[2], "3.500") {
 		t.Fatal(got, err, *prompts)
 	}
@@ -32,7 +32,7 @@ func TestAdaptationPreservesMeaningAndAddress(t *testing.T) {
 		}
 		return timedPhrase{text: text, seconds: 1}, nil
 	}
-	got, err := adaptSubtitle(context.Background(), "Давайте, соберитесь.", false, 1, measure)
+	got, err := adaptSubtitle(context.Background(), "Давайте, соберитесь.", adaptWording, 1, measure)
 	if err != nil || got.text != "Соберитесь." {
 		t.Fatal(got, err)
 	}
@@ -44,11 +44,11 @@ func TestAdaptationKeepsClosestMeasuredPhrase(t *testing.T) {
 	measure := func(text string) (timedPhrase, error) {
 		return timedPhrase{text: text, seconds: map[string]float64{subtitle: 1.2, "Давай.": 0.6, "Давай скорее.": 1.7}[text]}, nil
 	}
-	got, err := adaptSubtitle(context.Background(), subtitle, false, 1, measure)
+	got, err := adaptSubtitle(context.Background(), subtitle, adaptWording, 1, measure)
 	if err != nil || got.text != subtitle || len(*prompts) != 3 {
 		t.Fatal(got, err)
 	}
-	got, err = adaptSubtitle(context.Background(), subtitle, true, 1, measure)
+	got, err = adaptSubtitle(context.Background(), subtitle, keepExact, 1, measure)
 	if err != nil || got.text != subtitle {
 		t.Fatal(got, err)
 	}
@@ -56,7 +56,7 @@ func TestAdaptationKeepsClosestMeasuredPhrase(t *testing.T) {
 
 func TestAdaptationRejectsUnreadableAnswers(t *testing.T) {
 	fieldReplies(t, "line", `{"line":"(Смеётся.)"}`, `{}`, `{"line":"Нечитаемая реплика"}`)
-	_, err := adaptSubtitle(context.Background(), "(Смеётся.) Привет.", false, 1, func(string) (timedPhrase, error) {
+	_, err := adaptSubtitle(context.Background(), "(Смеётся.) Привет.", adaptWording, 1, func(string) (timedPhrase, error) {
 		return timedPhrase{}, errPronunciation
 	})
 	if err == nil || errors.Is(err, errPronunciation) {
@@ -109,11 +109,54 @@ func TestTimingNumberIsRejectedBeforeSpeech(t *testing.T) {
 		}
 		return timedPhrase{text: s, seconds: 1.67}, nil
 	}
-	got, err := adaptSubtitle(context.Background(), "Звучит отлично.", false, 1.673, measure)
+	got, err := adaptSubtitle(context.Background(), "Звучит отлично.", adaptWording, 1.673, measure)
 	if err != nil || got.text != "Звучит отлично." {
 		t.Fatal(got, err)
 	}
 	if addsNumber("Уровень 1,301.", "Уровень 1.301.") || !addsNumber("Уровень 11.301.", "Уровень 1.301.") {
 		t.Fatal("перепутаны числа исходного текста и длительность")
+	}
+}
+
+func TestOfficialSubtitleFitsWithoutRewriting(t *testing.T) {
+	fieldReplies(t, "line")
+	const subtitle = "Супер! Ты прирождённый мастер!"
+	for _, seconds := range []float64{0.6, 2} {
+		calls := 0
+		got, err := adaptSubtitle(context.Background(), subtitle, preferOfficial, 2, func(text string) (timedPhrase, error) {
+			calls++
+			return timedPhrase{text, seconds, []float32{0.5}}, nil
+		})
+		if err != nil || calls != 1 || got.text != subtitle || len(got.voice) != 1 {
+			t.Fatal(got, err, calls)
+		}
+	}
+}
+
+func TestOfficialSubtitleTooLongStillAdapts(t *testing.T) {
+	fieldReplies(t, "line", `{"line":"Готов."}`, `{"verdict":"да"}`)
+	got, err := adaptSubtitle(context.Background(), "Я готов.", preferOfficial, 1, func(text string) (timedPhrase, error) {
+		seconds := 1.
+		if text == "Я готов." {
+			seconds = 1.2
+		}
+		return timedPhrase{text: text, seconds: seconds}, nil
+	})
+	if err != nil || got.text != "Готов." {
+		t.Fatal(got, err)
+	}
+}
+
+func TestVoskProbeRequiresAudibleSignal(t *testing.T) {
+	voice := make([]float32, voiceRate)
+	voice[0] = 1
+	if audibleProbe(voice) {
+		t.Fatal("щелчок принят за речь")
+	}
+	for i := range voice[:voiceRate/100] {
+		voice[i] = -0.02
+	}
+	if !audibleProbe(voice) {
+		t.Fatal("не принят слышимый сигнал")
 	}
 }

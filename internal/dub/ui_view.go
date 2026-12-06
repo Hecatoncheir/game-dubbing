@@ -172,6 +172,10 @@ func (m *dashboard) pageLines() []string {
 		return []string{paint(accent, "Проверяю профили, программы и модели…")}
 	}
 	switch m.page {
+	case helpPage:
+		return strings.Split(ansi.Wrap(strings.Join(vimHelp, "\n"), m.bodyWidth(), " "), "\n")
+	case reviewPage, reviewLinePage, reviewEditPage:
+		return m.reviewLines()
 	case envPage:
 		rows := []string{paint(accent, "Окружение")}
 		// Недостающие компоненты идут первыми, чтобы предложение установки было видно сразу.
@@ -235,7 +239,7 @@ func (m *dashboard) View() string {
 	}
 	device := m.device.String()
 	if m.live == nil && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-		device += " (G сменить)"
+		device += " (D сменить)"
 	}
 	rows := []string{line(paint(accent, "Русская озвучка") + " · " + device + paint(muted, status)), rule}
 	body := m.pageLines()
@@ -294,6 +298,19 @@ func (m *dashboard) View() string {
 			keys = "Enter да · Esc отмена"
 		}
 	}
+	switch m.page {
+	case reviewPage:
+		keys = "↑↓ выбор · Enter реплика · Esc назад"
+	case reviewLinePage:
+		keys = "1/2/3 слушать · E правка · ↑↓ прокрутка · Esc назад"
+	case reviewEditPage:
+		keys = "Enter записать пробу · Esc обычный режим"
+		if m.review != nil && !m.review.insert {
+			keys = "i/a ввод · h/l w/b 0/$ курсор · x удалить · Enter проба · Esc назад"
+		}
+	case helpPage:
+		keys = "j/k прокрутка · ? / Esc назад"
+	}
 	if j := m.live; j != nil {
 		keys = "Esc остановить   Q / Ctrl+C сохранить и выйти"
 		if !j.ended.IsZero() {
@@ -305,8 +322,11 @@ func (m *dashboard) View() string {
 	}
 	if m.showResources {
 		keys = "↑↓ список   M / Esc назад   Q выход"
-	} else if len(footer) < 4 {
+	} else if len(footer) < 4 && m.page != reviewEditPage {
 		keys = "M ресурсы  " + keys
+	}
+	if m.live == nil && !m.showResources && m.page != reviewEditPage && m.page != helpPage {
+		keys = "? клавиши  " + keys
 	}
 	rows = append(rows, line(keys))
 	return strings.Join(rows, "\n")

@@ -46,7 +46,8 @@ func TestFittingShortDubOnlyInsertsSilence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			o := options{reference: filepath.Join(dir, "original.wav"), output: filepath.Join(dir, "output.wav"), english: "One. Two.", text: "Раз. Два."}
+			speed := 1.0
+			o := options{maxSpeed: &speed, reference: filepath.Join(dir, "original.wav"), output: filepath.Join(dir, "output.wav"), english: "One. Two.", text: "Раз. Два."}
 			source := filepath.Join(dir, "source.wav")
 			if err := writePCM(o.reference, wave(tc.refFrames, tc.original)); err != nil {
 				t.Fatal(err)
@@ -58,6 +59,9 @@ func TestFittingShortDubOnlyInsertsSilence(t *testing.T) {
 			if err := fit(context.Background(), source, ref, dir, o); err != nil {
 				t.Fatal(err)
 			}
+			if speed != 1 {
+				t.Fatalf("добавление тишины изменило темп: %.3f", speed)
+			}
 			got, err := readWave(o.output)
 			if err != nil {
 				t.Fatal(err)
@@ -66,5 +70,28 @@ func TestFittingShortDubOnlyInsertsSilence(t *testing.T) {
 				t.Fatalf("должны совпасть отсчёты обоих каналов, положение речи и тишины")
 			}
 		})
+	}
+}
+
+func TestReviewSpeedMeasuresSpeechAfterRemovingPauses(t *testing.T) {
+	if _, err := exec.LookPath("rubberband"); err != nil {
+		t.Skip("нужен Rubber Band")
+	}
+	const rate = 16000
+	src := pcm16{1, rate, make([]byte, 2*rate*2)}
+	for i := 1000; i < 13000; i++ {
+		le.PutUint16(src.samples[2*i:], uint16(5000+i%1000))
+	}
+	dir := t.TempDir()
+	speed := 1.0
+	o := options{text: "Вот.", english: "Here.", maxSpeed: &speed}
+	ref := wavInfo{Channels: 1, Rate: rate, Frames: rate}
+	err := fitPhrases(context.Background(), src, phrasing{speech: span{2000, 8000}}, phrasing{speech: span{1000, 13000}}, ref, o, dir, filepath.Join(dir, "out.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := float64(12000+2*(rate/125)) / 6000
+	if speed != want {
+		t.Fatalf("замер %.4f, ожидалось %.4f", speed, want)
 	}
 }

@@ -70,7 +70,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 type gameStage struct{ id, label string }
 
 var stages = []gameStage{
-	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"},
+	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"}, {"review", reviewLabel},
 }
 
 func (m *dashboard) availableStages() []gameStage {
@@ -99,6 +99,10 @@ const (
 	envPage
 	installPage
 	problemPage
+	reviewPage
+	reviewLinePage
+	reviewEditPage
+	helpPage
 )
 
 type dashboard struct {
@@ -118,6 +122,9 @@ type dashboard struct {
 	resume              *runProgress
 	resources           *resourceSample
 	resourceRead        sync.Mutex
+	review              *reviewMenu
+	helpBack            screen
+	waitG               bool
 	showResources       bool
 	resourceScroll      int
 }
@@ -212,12 +219,15 @@ func (m *dashboard) offer(missing environment) {
 }
 
 func (m *dashboard) start() tea.Cmd {
+	s := m.availableStages()[m.stage]
+	if s.id == "review" {
+		return m.openReview()
+	}
 	if m.env == nil {
 		m.notice = "Сначала повторите проверку окружения"
 		m.failed = true
 		return nil
 	}
-	s := m.availableStages()[m.stage]
 	scope := m.requirements(s.id)
 	if missing := m.env.missing(scope); len(missing) > 0 {
 		m.offer(missing)
@@ -282,20 +292,6 @@ func (m *dashboard) open() tea.Cmd {
 	return nil
 }
 
-func (m *dashboard) move(delta int) {
-	if m.loading {
-		return
-	}
-	switch m.page {
-	case gamesPage:
-		m.game = max(0, min(m.game+delta, len(m.games)))
-	case stagesPage:
-		m.stage = max(0, min(m.stage+delta, len(m.availableStages())-1))
-	default:
-		m.scroll = max(0, min(m.scroll+delta, max(0, len(m.pageLines())-m.bodyHeight())))
-	}
-}
-
 func (m *dashboard) selectAfterRefresh(l library) {
 	// Сохраняем выбранный профиль при обновлении списка.
 	old := m.current()
@@ -355,6 +351,17 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nextResourceTick()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case playerDone:
+		if msg.err != nil {
+			m.notice, m.failed = msg.err.Error(), true
+		}
+	case reviewLoaded:
+		if msg.menu == m.review {
+			m.review.waiting, m.review.rows = false, msg.rows
+			if msg.err != nil {
+				m.problem(msg.err)
+			}
+		}
 	case library:
 		return m, m.afterScan(msg)
 	case activity.Event:
@@ -383,6 +390,18 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if j.quit {
 			return m, tea.Quit
 		}
+		if j.operation == previewStage && m.review != nil {
+			if msg.err == nil {
+				m.review.take, j.err = m.review.p.candidate(m.review.rows[m.review.index])
+			}
+			return m, nil
+		}
+		if j.operation == acceptStage && msg.err == nil && m.review != nil {
+			v := m.review
+			v.rows = append(v.rows[:v.index], v.rows[v.index+1:]...)
+			v.index = max(0, min(v.index, len(v.rows)-1))
+			m.page, m.scroll = reviewPage, 0
+		}
 		if j.stopping || msg.err != nil {
 			m.recheckNeeds = 0
 		} else if m.recheckNeeds != 0 {
@@ -395,6 +414,34 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.scan()
 	case tea.KeyMsg:
 		key := msg.String()
+		if m.live == nil && m.page == reviewEditPage {
+			return m, m.editTake(msg)
+		}
+		if key == "?" && !m.showResources && m.live == nil && !m.loading {
+			m.waitG = false
+			if m.page == helpPage {
+				m.page = m.helpBack
+			} else {
+				m.helpBack, m.page = m.page, helpPage
+			}
+			m.scroll = 0
+			return m, nil
+		}
+		if m.navigate(key) {
+			return m, nil
+		}
+		switch key {
+		case "Q", "Й":
+			key = "q"
+		case "M", "Ь":
+			key = "m"
+		case "R", "К":
+			key = "r"
+		case "h", "р":
+			key = "left"
+		case "l", "д":
+			key = "right"
+		}
 		if key == "m" || key == "ь" {
 			m.showResources = !m.showResources
 			m.resourceScroll = 0
@@ -404,10 +451,6 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "esc", "left", "enter":
 				m.showResources = false
-			case "up", "k":
-				m.resourceScroll = max(0, m.resourceScroll-1)
-			case "down", "j":
-				m.resourceScroll = min(m.resourceScroll+1, max(0, len(m.resourceDetails())-m.bodyHeight()))
 			case "q", "й", "ctrl+c":
 				m.showResources = false
 				if m.live != nil {
@@ -418,10 +461,13 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.live != nil {
-			return m, m.liveKey(msg.String())
+			return m, m.liveKey(key)
+		}
+		if m.page == reviewPage || m.page == reviewLinePage {
+			return m, m.reviewKey(key)
 		}
 		if m.loading && m.resume != nil {
-			switch msg.String() {
+			switch key {
 			case "q", "й", "ctrl+c":
 				return m, tea.Quit
 			case "esc":
@@ -430,17 +476,19 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		switch msg.String() {
+		switch key {
 		case "q", "й", "ctrl+c":
 			return m, tea.Quit
 		case "esc", "left":
-			if m.page == installPage {
+			if m.page == helpPage {
+				m.page = m.helpBack
+			} else if m.page == installPage {
 				m.page = m.back
 			} else {
 				m.page = gamesPage
 			}
 			m.scroll = 0
-		case "g", "G", "п", "П":
+		case "d", "D", "в", "В":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
 				if m.device == models.GPU {
 					m.device = models.CPU
@@ -468,10 +516,10 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.scroll = 0
 			}
-		case "up", "k":
-			m.move(-1)
-		case "down", "j":
-			m.move(1)
+		case "right":
+			if m.page == gamesPage || m.page == stagesPage {
+				return m, m.open()
+			}
 		case "enter":
 			return m, m.open()
 		}
@@ -527,9 +575,9 @@ const cliHelp = `Русская озвучка игр
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
 Перед командой можно указать --device gpu (по умолчанию) или --device cpu.
-В меню клавиша G переключает устройство для последующих операций.
+В меню D переключает устройство. Клавиша ? открывает справку по управлению.
 
-Этапы команды game: status, subtitles, characters, text, adapt, render, pack, build.
+Этапы команды game: status, review, subtitles, characters, text, adapt, render, pack, build.
 Сборка программы: go build
 `
 
