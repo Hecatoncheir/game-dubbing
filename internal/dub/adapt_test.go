@@ -160,3 +160,16 @@ func TestVoskProbeRequiresAudibleSignal(t *testing.T) {
 		t.Fatal("не принят слышимый сигнал")
 	}
 }
+
+func TestAdaptationStripsModelMarkupBeforeTiming(t *testing.T) {
+	fieldReplies(t, "line", "{\"line\":\"Вижу `Сайлент Хилл`!\"}", `{"verdict":"да"}`)
+	got, err := adaptSubtitle(context.Background(), "(Тихо.) Вижу Silent Hill!", preferOfficial, 1, func(s string) (timedPhrase, error) {
+		if s != "Вижу Сайлент Хилл!" {
+			t.Fatalf("служебное оформление попало в Vosk: %q", s)
+		}
+		return timedPhrase{text: s, seconds: 1}, nil
+	})
+	if err != nil || got.text != "Вижу Сайлент Хилл!" {
+		t.Fatal(got, err)
+	}
+}

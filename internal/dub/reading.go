@@ -18,7 +18,7 @@ const numberPart = `[+−-]?(?:[$₽€]` + digitSpace + `?)?[0-9]+(?:` + digitS
 const wordPart = `[\p{L}\p{M}\p{N}+]+(?:[-’'][\p{L}\p{M}\p{N}+]+)*`
 
 var readingParts = regexp.MustCompile(numberPart + "|" + wordPart + `|[^\s\p{Z}]`)
-var russianReading = regexp.MustCompile(`^[А-Яа-яЁё]+(?:[ -][А-Яа-яЁё]+)*$`)
+var russianReading = regexp.MustCompile(`^[А-Яа-яЁё]+([ -][А-Яа-яЁё]+)*$`)
 var contextWords = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 func (v *voskText) readingFor(text string) string {
@@ -32,7 +32,21 @@ func (v *voskText) readingFor(text string) string {
 
 func (v *voskText) unreadableParts(text string) [][]int {
 	var parts [][]int
-	for _, span := range readingParts.FindAllStringIndex(text, -1) {
+	tokens := readingParts.FindAllStringIndex(text, -1)
+	for i := 0; i < len(tokens); i++ {
+		span := tokens[i]
+		if latinWord.MatchString(text[span[0]:span[1]]) {
+			// Имена из нескольких слов передаём целиком, сохраняя границы пунктуации.
+			for i+1 < len(tokens) {
+				next := tokens[i+1]
+				gap := text[span[1]:next[0]]
+				if gap == "" || strings.Trim(gap, " \t\u00a0\u202f") != "" || !latinWord.MatchString(text[next[0]:next[1]]) {
+					break
+				}
+				span[1] = next[1]
+				i++
+			}
+		}
 		// Внутри реплики Vosk принимает и отдельные знаки пунктуации.
 		if _, err := v.encode("а " + text[span[0]:span[1]]); err != nil {
 			parts = append(parts, span)
@@ -101,26 +115,52 @@ func echoesContext(reading, before, after string) bool {
 }
 
 func (v *voskText) askReading(ctx context.Context, text string, start, end int) (string, error) {
-	const instruction = "Ты готовишь произношение для русского синтезатора речи. В поле reading запиши только то, как вслух читается фрагмент между ⟦ и ⟧. Окружающие слова даны для выбора падежа и значения. Сохрани значение и единицы числа. Иностранные имена передай по звучанию. Используй русские буквы, пробелы и дефисы. Не переводи и не дополняй реплику."
+	const generalInstruction = "Ты готовишь произношение для русского синтезатора речи. В поле reading запиши только то, как вслух читается фрагмент между ⟦ и ⟧. Окружающие слова даны для выбора падежа и значения. Сохрани значение и единицы числа. Иностранные имена передай по звучанию. Используй русские буквы, пробелы и дефисы. Не переводи и не дополняй реплику."
 	part := text[start:end]
 	contextLine := text[:start] + "⟦" + part + "⟧" + text[end:]
-	prompt := contextLine
+	instruction, prompt := generalInstruction, contextLine
+	name := latinName.MatchString(part)
+	if name {
+		instruction = "Передай иностранное название русскими буквами так, как оно звучит. В поле reading запиши только само название. Например, Silent Hill звучит как Сайлент Хилл. Сохрани все части названия в исходном порядке. Без латиницы, пояснений и перевода значения."
+		prompt = "Название: " + part + "\nРеплика: " + contextLine
+	}
+	initial := prompt
 	activity.Printf(ctx, "GigaChat подбирает произношение «%s»\n", part)
 	for attempt := 0; attempt < 3; attempt++ {
 		content, err := requestChatField(ctx, "reading", instruction, prompt, 42+attempt)
 		if err != nil {
 			return "", fmt.Errorf("произношение %q через локальный GigaChat: %w", part, err)
 		}
-		var reply struct{ Reading string }
-		if json.Unmarshal([]byte(content), &reply) == nil {
-			reading := strings.TrimSpace(reply.Reading)
-			if russianReading.MatchString(reading) && !echoesContext(reading, text[:start], text[end:]) {
-				if _, err := v.encode(reading); err == nil {
-					return reading, nil
-				}
-			}
+		if reading := v.parseReading(content, text[:start], part, text[end:]); reading != "" {
+			activity.Printf(ctx, "Произношение «%s» → «%s»\n", part, reading)
+			return reading, nil
 		}
-		prompt = contextLine + "\nПредыдущий ответ отклонён. Запиши только выделенный фрагмент русскими словами."
+		prompt = initial + "\nПредыдущий ответ отклонён. Запиши только выделенный фрагмент русскими словами."
+	}
+	if name {
+		reading := transliterateName(part)
+		if _, err := v.encode(reading); err == nil {
+			activity.Printf(ctx, "Запасное чтение названия «%s» → «%s»\n", part, reading)
+			return reading, nil
+		}
 	}
 	return "", fmt.Errorf("%w: GigaChat не дал читаемого варианта для %q за 3 попытки", errPronunciation, part)
+}
+
+func (v *voskText) parseReading(content, before, part, after string) string {
+	var reply struct{ Reading string }
+	if json.Unmarshal([]byte(content), &reply) != nil {
+		return ""
+	}
+	reading := strings.Trim(cleanSpeechMarkup(reply.Reading), "«»\"")
+	if !russianReading.MatchString(reading) || echoesContext(reading, before, after) {
+		return ""
+	}
+	if latinName.MatchString(part) && !plausibleNameReading(part, reading) {
+		return ""
+	}
+	if _, err := v.encode(reading); err != nil {
+		return ""
+	}
+	return reading
 }

@@ -225,7 +225,9 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 			return best, err
 		}
 		var reply struct{ Line string }
-		if err = json.Unmarshal([]byte(content), &reply); err != nil || strings.ContainsAny(reply.Line, "()[]{}\n\r") || strings.IndexFunc(reply.Line, func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
+		err = json.Unmarshal([]byte(content), &reply)
+		reply.Line = cleanSpeechMarkup(reply.Line)
+		if err != nil || strings.ContainsAny(reply.Line, "()[]{}`\n\r") || strings.IndexFunc(reply.Line, func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
 			feedback = "\nПредыдущий ответ отклонён. Верни одну русскую реплику без ремарок."
 			continue
 		}

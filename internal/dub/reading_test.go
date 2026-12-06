@@ -43,7 +43,10 @@ func fieldReplies(t *testing.T, field string, replies ...string) *[]string {
 		}
 		var payload struct {
 			Messages []struct{ Content string }
-			Format   struct{ Required []string }
+			Format   struct {
+				Required   []string
+				Properties map[string]struct{ Pattern string }
+			}
 		}
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			return nil, err
@@ -57,6 +60,9 @@ func fieldReplies(t *testing.T, field string, replies ...string) *[]string {
 		}
 		if len(payload.Messages) != 2 || !reflect.DeepEqual(payload.Format.Required, []string{wantField}) {
 			t.Fatal("неожиданный запрос к модели")
+		}
+		if wantField == "reading" && payload.Format.Properties["reading"].Pattern != russianReading.String() {
+			t.Fatal("в запросе произношения отсутствует ограничение кириллицей")
 		}
 		reply := replies[len(prompts)]
 		prompts = append(prompts, payload.Messages[1].Content)
@@ -115,5 +121,53 @@ func TestAdjacentSpokenNumbers(t *testing.T) {
 	readingReplies(t, `{"reading":"два"}`, `{"reading":"плюс три"}`)
 	if _, err := v.encodeForSpeech(context.Background(), "2+3"); err != nil || v.readingFor("2+3") != "два плюс три" {
 		t.Fatal(v.readingFor("2+3"), err)
+	}
+}
+
+func TestForeignNameReadAsOneSpan(t *testing.T) {
+	v := testReadingFrontend()
+	prompts := readingReplies(t, `{"reading":"Волта Вирту"}`, `{"reading":"Аркейд"}`)
+	const source = "Замкнуло Volta\u00a0Virtu! Открыли Arcade."
+	if _, err := v.encodeForSpeech(context.Background(), source); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.readingFor(source); got != "Замкнуло Волта Вирту! Открыли Аркейд." {
+		t.Fatal(got)
+	}
+	if len(*prompts) != 2 || !strings.Contains((*prompts)[0], "⟦Volta\u00a0Virtu⟧!") {
+		t.Fatal(*prompts)
+	}
+	if _, err := v.encodeForSpeech(context.Background(), source); err != nil || len(*prompts) != 2 {
+		t.Fatal(err, *prompts)
+	}
+}
+
+func TestForeignNameSurvivesInvalidModelReplies(t *testing.T) {
+	v := testReadingFrontend()
+	prompts := readingReplies(t, `{"reading":"Volta Virtu"}`, `{"reading":"Волта"}`, `{"reading":"Замкнуло Волта Вирту Водитель потерял управление"}`)
+	const source = "Замкнуло Volta Virtu! Водитель потерял управление."
+	if _, err := v.encodeForSpeech(context.Background(), source); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.readingFor(source); got != "Замкнуло Волта Вирту! Водитель потерял управление." || len(*prompts) != 3 {
+		t.Fatal(got, *prompts)
+	}
+}
+
+func TestForeignNameGroupsOnlyWords(t *testing.T) {
+	v := testReadingFrontend()
+	const source = "Volta, Virtu и 12,5%, а в Silent Hill — BBC."
+	var parts []string
+	for _, span := range v.unreadableParts(source) {
+		parts = append(parts, source[span[0]:span[1]])
+	}
+	want := []string{"Volta", "Virtu", "12,5%", "Silent Hill", "BBC"}
+	if !reflect.DeepEqual(parts, want) {
+		t.Fatal(parts)
+	}
+	for name, want := range map[string]string{"Luna Nova": "Луна Нова", "BBC": "Би-би-си", "Café": "Кафе", "42%": "", "Alpha-Romeo": "Алфа-ромео"} {
+		if got := transliterateName(name); got != want {
+			t.Errorf("%s: %q, ожидалось %q", name, got, want)
+		}
 	}
 }

@@ -262,6 +262,9 @@ func guessPhones(word string) []string {
 				stress = "1"
 			}
 			out = append(out, vowels[r]+stress)
+		case unicode.In(r, unicode.Latin):
+			// Латинские b, s и др. совпадают с кодами фонем, но не задают чтение слова.
+			return nil
 		case !strings.ContainsRune("ъь-", r) && !unicode.Is(unicode.Mn, r):
 			out = append(out, string(r))
 		}
