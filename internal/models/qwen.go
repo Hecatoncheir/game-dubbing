@@ -160,8 +160,8 @@ func PrepareQwen(ctx context.Context) (*QwenRuntime, error) {
 	return &QwenRuntime{filepath.Join(dir, "llama-tts"), filepath.Join(root, ggufAssets[0].name), filepath.Join(root, ggufAssets[1].name), DeviceFrom(ctx).Speech() == GPU}, nil
 }
 
-func (q *QwenRuntime) Synthesize(ctx context.Context, ref, text, adapter, out string, frames int) error {
-	args := []string{"-m", q.model, "--mmproj", q.projector, "--tts-speaker-file", ref, "--tts-lang", "ru", "--seed", "43", "-t", "4", "-c", "2048", "-n", strconv.Itoa(frames), "-p", text, "-o", out}
+func (q *QwenRuntime) Synthesize(ctx context.Context, ref, text, adapter, out string, frames, seed int) error {
+	args := []string{"-m", q.model, "--mmproj", q.projector, "--tts-speaker-file", ref, "--tts-lang", "ru", "--seed", strconv.Itoa(seed), "-t", "4", "-c", "2048", "-n", strconv.Itoa(frames), "-p", text, "-o", out}
 	if q.gpu {
 		args = append(args, "-ngl", "all")
 	} else {

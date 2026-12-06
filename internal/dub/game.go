@@ -348,7 +348,7 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 	defer os.RemoveAll(dir)
 	o.text = withoutStress(p.spokenText(text))
 	o.reference = p.file(p.Paths.Original, l.ID+".wav")
-	o.output, o.previous = output, filepath.Join(dir, "voice.wav")
+	o.output = output
 	o.english, err = p.sourceText(l.ID)
 	if err != nil {
 		return "", 0, err
@@ -369,24 +369,21 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 			return "", 0, err
 		}
 	}
-	if _, err = speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
-		return "", 0, err
-	}
 	duration, err := clipDuration(ctx, o.reference)
 	if err != nil {
 		return "", 0, err
 	}
 	frames := min(1800, max(96, int(duration*25)+64, len([]rune(o.text))*4))
 	activity.Printf(ctx, "Qwen3-TTS · %s · %s\n", l.Character, mode)
-	if err = p.qwen.Synthesize(ctx, p.file(p.Paths.Original, p.Characters[l.Character].Reference), o.text, adapter, o.previous, frames); err != nil {
-		return "", 0, err
-	}
-	raw, err := probe(ctx, o.previous)
+	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
+	o.previous, err = qwenTake(ctx, dir, frames, func(path string, seed int) error {
+		if _, err := speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
+			return err
+		}
+		return p.qwen.Synthesize(ctx, reference, o.text, adapter, path, frames, seed)
+	})
 	if err != nil {
 		return "", 0, err
-	}
-	if raw.seconds() >= float64(frames)*0.08 {
-		return "", 0, fmt.Errorf("Qwen3-TTS достигла ограничения длины (%d кадров)", frames)
 	}
 	speed := 1.0
 	o.maxSpeed = &speed
@@ -395,6 +392,32 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 		return "", 0, err
 	}
 	return o.text, speed, nil
+}
+
+// Кодек Qwen 12Hz выдаёт 80 мс звука за кадр. Если модель исчерпала
+// лимит, повтор с тем же seed воспроизвёл бы тот же незавершённый дубль.
+func qwenTake(ctx context.Context, dir string, frames int, synthesize func(path string, seed int) error) (string, error) {
+	seeds := [...]int{43, 44, 45}
+	for i, seed := range seeds {
+		if err := context.Cause(ctx); err != nil {
+			return "", err
+		}
+		if i > 0 {
+			activity.Printf(ctx, "Qwen3-TTS · достигнут лимит %d кадров · попытка %d/%d с seed=%d\n", frames, i+1, len(seeds), seed)
+		}
+		path := filepath.Join(dir, fmt.Sprintf("voice-%d.wav", seed))
+		if err := synthesize(path, seed); err != nil {
+			return "", err
+		}
+		raw, err := probe(ctx, path)
+		if err != nil {
+			return "", err
+		}
+		if raw.Frames*1000 < int64(frames)*80*int64(raw.Rate) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("Qwen3-TTS достигла ограничения длины (%d кадров) во всех %d попытках", frames, len(seeds))
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
