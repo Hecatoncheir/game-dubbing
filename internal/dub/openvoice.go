@@ -98,7 +98,22 @@ func spectrogram(samples []float32) ([]float32, error) {
 }
 
 func (r *recorder) embedding(ctx context.Context, spec []float32) ([]float32, error) {
-	g, err := infer(ctx, r.encoder, tensor(spec, 1, int64(len(spec)/bins), bins))
+	run := func() ([]float32, error) { return infer(ctx, r.encoder, tensor(spec, 1, int64(len(spec)/bins), bins)) }
+	g, err := run()
+	var short *arenaShortfall
+	if errors.As(err, &short) && ctx.Err() == nil {
+		// Это лимит сессии на момент загрузки моделей. Перед повтором
+		// освобождаем старые арены и снова проверяем общий резерв GPU.
+		need := r.encoderLimit + (short.requested - short.available)
+		encoderOnly := r.vosk == nil
+		activity.Printf(ctx, "OpenVoice: пересоздаю сессии GPU для этой реплики. Кодировщику нужно ещё %s.\n", readableSize(short.requested-short.available))
+		r.close()
+		r.startErr = r.start(ctx, encoderOnly, need)
+		if r.startErr != nil {
+			return nil, r.startErr
+		}
+		g, err = run()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("кодировщик тембра OpenVoice V2: %w", err)
 	}

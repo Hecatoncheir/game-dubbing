@@ -222,3 +222,15 @@ func TestCancelWhileWaitingForVRAM(t *testing.T) {
 		t.Fatal(calls, err)
 	}
 }
+
+func TestONNXCudaArenaExhaustion(t *testing.T) {
+	cause := errors.New("BFCArena::AllocateRawInternal Available memory of 19258880 is smaller than requested bytes of 38389760")
+	err := speechMemoryError(models.WithDevice(context.Background(), models.GPU), cause)
+	var short *arenaShortfall
+	if !errors.As(err, &short) || !errors.Is(err, errVRAM) || !errors.Is(err, cause) || short.requested-short.available != 19130880 {
+		t.Fatal(err)
+	}
+	if err := speechMemoryError(models.WithDevice(context.Background(), models.CPU), cause); err != cause {
+		t.Fatal(err)
+	}
+}

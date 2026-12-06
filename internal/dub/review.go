@@ -16,6 +16,9 @@ import (
 const reviewSpeed = 1.5
 const reviewDir = ".dub-review"
 
+// Остальные непустые значения выбора — SHA-256 прослушанной пробы.
+const originalChoice = "original"
+
 type reviewItem struct {
 	line         lineSpec
 	input, audio string
@@ -71,6 +74,10 @@ func lockProfile(root, stage string) (*profile, *os.File, error) {
 		return nil, nil, fmt.Errorf("профиль занят: %w", err)
 	}
 	p, err := readProfile(root, stage)
+	// Переносим старую контрольную точку до изменения файлов очередной реплики.
+	if err == nil && stage != "subtitles" && p.Progress.Details == "" && len(p.Progress.Lines) > 0 {
+		err = p.save()
+	}
 	if err == nil {
 		err = p.resumeReview()
 	}
@@ -85,6 +92,7 @@ type reviewTake struct {
 	ID, BaseInput, BaseAudio, BaseWords, BaseText string
 	Text, Spoken, Audio                           string
 	Speed                                         float64
+	UseOriginal                                   bool `json:",omitempty"`
 }
 
 func (p *profile) reviewPath(id, name string) string {
@@ -106,7 +114,7 @@ func (p *profile) candidate(item reviewItem) (*reviewTake, error) {
 	if t.ID != item.line.ID || t.BaseInput != item.input || t.BaseAudio != item.audio {
 		return nil, nil
 	}
-	if !validTake(t) {
+	if t.UseOriginal || !validTake(t) {
 		return nil, errors.New("повреждены данные пробного дубля")
 	}
 	return &t, nil
@@ -115,7 +123,13 @@ func (p *profile) candidate(item reviewItem) (*reviewTake, error) {
 func textDigest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 func validTake(t reviewTake) bool {
-	return localPath(t.ID) && len(t.Audio) == 64 && strings.Trim(t.Audio, "0123456789abcdef") == "" && t.Text != "" && t.Spoken != "" && t.Speed >= 1
+	if !localPath(t.ID) || len(t.Audio) != 64 || strings.Trim(t.Audio, "0123456789abcdef") != "" {
+		return false
+	}
+	if t.UseOriginal {
+		return t.BaseAudio != "" && t.BaseInput != ""
+	}
+	return t.Text != "" && t.Spoken != "" && t.Speed >= 1
 }
 
 func (p *profile) reviewState(item reviewItem) (lineState, error) {
@@ -205,18 +219,28 @@ func writeTake(path string, t reviewTake) error {
 	return atomicWrite(path, raw)
 }
 
-func acceptReview(root string, item reviewItem, candidateKey string) error {
+func acceptReview(root string, item reviewItem, choice string) error {
 	p, lock, err := lockProfile(root, "render")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	id := item.line.ID
+	var originalHash string
+	if choice == originalChoice {
+		originalHash, err = fileDigest(p.file(p.Paths.Original, id+".wav"))
+		if err != nil {
+			return err
+		}
+	}
 	s, err := p.reviewState(item)
 	if err != nil {
 		return err
 	}
-	id := item.line.ID
-	if candidateKey == "" {
+	switch choice {
+	case originalChoice:
+		return p.commitReview(reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, Audio: originalHash, UseOriginal: true})
+	case "":
 		s.MaxSpeed, s.Reviewed = item.speed, true
 		p.Progress.Lines[id] = s
 		if err = p.save(); err == nil {
@@ -228,13 +252,17 @@ func acceptReview(root string, item reviewItem, candidateKey string) error {
 	if err != nil {
 		return err
 	}
-	if t == nil || t.BaseWords != s.Words || signature(t) != candidateKey {
+	if t == nil || t.BaseWords != s.Words || signature(t) != choice {
 		return errors.New("пробный дубль изменился. Прослушайте его ещё раз")
 	}
 	if hash, err := fileDigest(p.reviewPath(id, t.Audio+".wav")); err != nil || hash != t.Audio {
 		return errors.New("не удалось подтвердить WAV пробного дубля")
 	}
-	if err = writeTake(p.file(reviewDir, "accepting.json"), *t); err != nil {
+	return p.commitReview(*t)
+}
+
+func (p *profile) commitReview(t reviewTake) error {
+	if err := writeTake(p.file(reviewDir, "accepting.json"), t); err != nil {
 		return err
 	}
 	return p.resumeReview()
@@ -281,15 +309,47 @@ func (p *profile) resumeReview() error {
 func (p *profile) applyTake(l lineSpec, t reviewTake) error {
 	p.inspectVoices()
 	old := p.Progress.Lines[l.ID]
-	if old.Audio == t.Audio && old.Reviewed && p.inspectLine(l, old).State == "ready" {
-		return nil
+	if old.Audio == t.Audio && old.Reviewed && old.UseOriginal == t.UseOriginal && p.inspectLine(l, old).State == "ready" {
+		return p.save()
 	}
 	if old.Input != t.BaseInput || old.Audio != t.BaseAudio || old.Words != t.BaseWords {
 		return errors.New("готовый дубль изменился до сохранения правки")
 	}
-	prepared := p.file(p.Paths.DubText, l.ID+".txt")
-	words := p.file(p.Paths.Translate, l.ID+".txt")
+	if err := p.migrateSpoken(l.ID); err != nil {
+		return err
+	}
 	wav := p.file(p.Paths.Translate, l.ID+".wav")
+	got, err := fileDigest(wav)
+	if err != nil {
+		return err
+	}
+	if got != t.BaseAudio && got != t.Audio {
+		return fmt.Errorf("файл изменился до сохранения правки: %s", wav)
+	}
+	if t.UseOriginal {
+		if err := copyReviewWAV(p.file(p.Paths.Original, l.ID+".wav"), wav, t.Audio); err != nil {
+			return err
+		}
+		old.UseOriginal, old.Words, old.PhoneticSpelling = true, "", false
+		old.MaxSpeed = 1
+		return p.saveReviewed(t, old)
+	}
+	return p.applyCandidate(l, t, old, wav)
+}
+
+func copyReviewWAV(source, output, hash string) error {
+	audio, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if textDigest(audio) != hash {
+		return fmt.Errorf("WAV изменился после выбора: %s", source)
+	}
+	return atomicWrite(output, audio)
+}
+
+func (p *profile) applyCandidate(l lineSpec, t reviewTake, old lineState, wav string) error {
+	prepared := p.file(p.Paths.DubText, l.ID+".txt")
 	text, err := readTextFile(prepared)
 	if err != nil {
 		return err
@@ -313,38 +373,21 @@ func (p *profile) applyTake(l lineSpec, t reviewTake) error {
 	if p.voices[l.Character].vector == nil || p.adaptationKey(l, subtitle, original) != old.AdaptSource || p.renderInput(l, source, t.BaseText, original, official) != t.BaseInput {
 		return errors.New("исходный звук, субтитр или голос изменился до сохранения правки")
 	}
-	nextWords := []byte(t.Spoken + "\n")
-	nextHash := textDigest(nextWords)
-	for path, allowed := range map[string][2]string{words: {t.BaseWords, nextHash}, wav: {t.BaseAudio, t.Audio}} {
-		got, err := fileDigest(path)
-		if err != nil {
-			return err
-		}
-		if got != allowed[0] && got != allowed[1] {
-			return fmt.Errorf("файл изменился до сохранения правки: %s", path)
-		}
-	}
-	audio, err := os.ReadFile(p.reviewPath(l.ID, t.Audio+".wav"))
-	if err != nil {
+	if err := copyReviewWAV(p.reviewPath(l.ID, t.Audio+".wav"), wav, t.Audio); err != nil {
 		return err
-	}
-	if textDigest(audio) != t.Audio {
-		return errors.New("повреждён WAV пробного дубля")
 	}
 	if err = atomicWrite(prepared, []byte(t.Text+"\n")); err != nil {
 		return err
 	}
-	if err = atomicWrite(words, nextWords); err != nil {
-		return err
-	}
-	if err = atomicWrite(wav, audio); err != nil {
-		return err
-	}
-	s := old
-	s.Input = p.renderInput(l, source, t.Text, original, official)
-	s.Audio, s.Words, s.PhoneticSpelling = t.Audio, nextHash, t.Text != t.Spoken
-	s.MaxSpeed, s.Reviewed, s.State = t.Speed, true, "ready"
-	p.Progress.Lines[l.ID] = s
+	old.Input = p.renderInput(l, source, t.Text, original, official)
+	old.Words, old.PhoneticSpelling = textDigest([]byte(t.Spoken+"\n")), t.Text != t.Spoken
+	old.MaxSpeed = t.Speed
+	return p.saveReviewed(t, old)
+}
+
+func (p *profile) saveReviewed(t reviewTake, s lineState) error {
+	s.Reviewed, s.State, s.Audio = true, "ready", t.Audio
+	p.Progress.Lines[t.ID] = s
 	p.summarize()
 	if t.Audio != t.BaseAudio {
 		p.Progress.Archive = "pending"

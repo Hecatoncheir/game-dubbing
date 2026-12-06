@@ -16,14 +16,14 @@ const previewStage = "review-preview"
 const acceptStage = "review-accept"
 
 type reviewMenu struct {
-	p                                  *profile
-	rows                               []reviewItem
-	index                              int
-	waiting, insert                    bool
-	source, subtitle, prepared, spoken string
-	take                               *reviewTake
-	draft                              []rune
-	cursor                             int
+	p                          *profile
+	rows                       []reviewItem
+	index                      int
+	waiting, insert            bool
+	source, subtitle, prepared string
+	take                       *reviewTake
+	draft                      []rune
+	cursor                     int
 }
 
 type reviewLoaded struct {
@@ -54,10 +54,6 @@ func (v *reviewMenu) readLine() error {
 	}
 	v.subtitle = p.references.Russian(id, v.source)
 	v.prepared, err = readTextFile(p.file(p.Paths.DubText, id+".txt"))
-	if err != nil {
-		return err
-	}
-	v.spoken, err = readTextFile(p.file(p.Paths.Translate, id+".txt"))
 	return err
 }
 
@@ -94,12 +90,12 @@ func (m *dashboard) reviewLines() []string {
 		return []string{paint(accent, "Текст пробного дубля · "+mode), "Поставьте + перед ударной гласной, например зам+ок.", "", left + paint(accent, "▏") + string(v.draft[v.cursor:])}
 	}
 	rows := []string{fmt.Sprintf("%s · %s · %.2f×", clean(r.line.Character), clean(r.line.ID), r.speed)}
-	for _, row := range [][2]string{{"Оригинал", v.source}, {"Официальный субтитр", v.subtitle}, {"Текст дубляжа", v.prepared}, {"Произнесено", v.spoken}} {
+	for _, row := range [][2]string{{"Оригинал", v.source}, {"Официальный субтитр", v.subtitle}, {"Текст дубляжа", v.prepared}} {
 		if row[1] != "" {
 			rows = append(rows, strings.Split(ansi.Wrap(row[0]+" · "+clean(row[1]), m.bodyWidth(), " "), "\n")...)
 		}
 	}
-	rows = append(rows, "", "1  Слушать оригинал", "2  Слушать готовый дубль", "i / E  Исправить текст и записать пробу", "K  Оставить готовый дубль и снять отметку")
+	rows = append(rows, "", "1  Слушать оригинал", "2  Слушать готовый дубль", "O  Использовать оригинал", "i / E  Исправить текст и записать пробу", "K  Оставить готовый дубль и снять отметку")
 	if v.take != nil {
 		rows = append(rows, strings.Split(ansi.Wrap(fmt.Sprintf("Проба · %.2f× · %s", v.take.Speed, clean(v.take.Spoken)), m.bodyWidth(), " "), "\n")...)
 		rows = append(rows, "3  Слушать пробный дубль", "A  Принять пробный дубль")
@@ -160,6 +156,8 @@ func (m *dashboard) reviewKey(key string) tea.Cmd {
 		}
 	case "K", "Л":
 		return m.confirmTake(item, "")
+	case "O", "Щ":
+		return m.confirmTake(item, originalChoice)
 	}
 	return nil
 }
@@ -174,13 +172,17 @@ func (m *dashboard) playReview(path string) tea.Cmd {
 	return tea.ExecProcess(cmd, func(err error) tea.Msg { return playerDone{err} })
 }
 
-func (m *dashboard) confirmTake(item reviewItem, hash string) tea.Cmd {
+func (m *dashboard) confirmTake(item reviewItem, choice string) tea.Cmd {
 	root := m.review.p.root
-	return m.startLive("Сохранение выбора", acceptStage, nil, func(ctx context.Context) error {
+	label := "Сохранение выбора"
+	if choice == originalChoice {
+		label = "Копирование оригинала"
+	}
+	return m.startLive(label, acceptStage, nil, func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return acceptReview(root, item, hash)
+		return acceptReview(root, item, choice)
 	})
 }
 

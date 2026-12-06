@@ -1,14 +1,19 @@
 package dub
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestReviewQueueUsesMaximumAndReadyState(t *testing.T) {
@@ -77,10 +82,11 @@ func reviewFixture(t *testing.T) (*profile, reviewItem, reviewTake) {
 	}
 	const id = "s/one"
 	write("spec.yaml", exampleSpec)
-	write("original/s/one.wav", "оригинал")
+	original := testPCM(2, 1, -2, 300, -400)
+	write("original/s/one.wav", string(original))
 	v := make([]float32, 256)
 	v[0] = 1
-	fp, _ := json.Marshal(voicePrint{encoderSHA, textDigest([]byte("оригинал")), v})
+	fp, _ := json.Marshal(voicePrint{encoderSHA, textDigest(original), v})
 	write("characters/hero.json", string(fp))
 	for _, path := range []string{"translate_text", "translate_text_for_dub", "translate"} {
 		write(path+"/"+id+".txt", "Текущий.\n")
@@ -186,5 +192,109 @@ func TestReviewAcceptAndRecover(t *testing.T) {
 				t.Fatal(s)
 			}
 		})
+	}
+}
+
+func TestReviewUseOriginal(t *testing.T) {
+	ctx := context.Background()
+	p, item, _ := reviewFixture(t)
+	id := item.line.ID
+	if err := os.RemoveAll(p.reviewPath(id, "")); err != nil {
+		t.Fatal(err)
+	}
+	m := &dashboard{ctx: ctx, page: reviewPage, review: &reviewMenu{p: p, rows: []reviewItem{item}}}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("O")})
+	if cmd == nil || m.live == nil || m.live.operation != acceptStage {
+		t.Fatal("клавиша O не запустила замену WAV")
+	}
+	result := cmd().(tea.BatchMsg)[1]().(jobResult)
+	m.Update(result)
+	if result.err != nil || len(m.review.rows) != 0 {
+		t.Fatal("реплика осталась в очереди", result.err)
+	}
+	p, err := readProfile(p.root, "build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.inspect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := p.Progress.Lines[id]
+	if !s.UseOriginal || !s.Reviewed || s.State != "ready" || s.Words != "" || s.MaxSpeed != 1 || p.Progress.Archive != "pending" {
+		t.Fatal(s, p.Progress.Archive)
+	}
+	original, err := os.ReadFile(p.file(p.Paths.Original, id+".wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wav := p.file(p.Paths.Translate, id+".wav")
+	if got, err := os.ReadFile(wav); err != nil || !bytes.Equal(original, got) {
+		t.Fatal("в translate должна быть точная копия оригинала", err)
+	}
+	for _, dir := range []string{p.Paths.TranslateText, p.Paths.DubText} {
+		if got, err := os.ReadFile(p.file(dir, id+".txt")); err != nil || string(got) != "Текущий.\n" {
+			t.Fatal("изменился текст", dir, err)
+		}
+	}
+	if err := p.processStages(ctx, "build", ""); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(p.file(p.Paths.Dist, p.Package.Archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if got, err := fs.ReadFile(&z.Reader, "Audio/one.wav"); err != nil || !bytes.Equal(original, got) {
+		t.Fatal("неверная запись в ZIP", err)
+	}
+	if err := os.Remove(wav); err != nil {
+		t.Fatal(err)
+	}
+	if s := p.inspectLine(item.line, s); s.State != "pending_dub" || s.UseOriginal || s.Reviewed {
+		t.Fatal("после удаления копии нужна новая озвучка", s)
+	}
+}
+
+func TestOriginalCopyRecovery(t *testing.T) {
+	p, item, c := reviewFixture(t)
+	id := item.line.ID
+	src := p.file(p.Paths.Original, id+".wav")
+	original, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wav := p.file(p.Paths.Translate, id+".wav")
+	intent := p.file(reviewDir, "accepting.json")
+	take := reviewTake{ID: id, BaseInput: item.input, BaseAudio: item.audio, BaseWords: c.BaseWords, Audio: textDigest(original), UseOriginal: true}
+	if err := writeTake(intent, take); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.resumeReview(); err == nil {
+		t.Fatal("подтверждено копирование отсутствующего оригинала")
+	}
+	if got, err := fileDigest(wav); err != nil || got != item.audio {
+		t.Fatal("прежний WAV потерян", err)
+	}
+	if err := atomicWrite(src, original); err != nil {
+		t.Fatal(err)
+	}
+	// Остановка между заменой WAV и сохранением прогресса.
+	if err := atomicWrite(wav, original); err != nil {
+		t.Fatal(err)
+	}
+	reopened, lock, err := lockProfile(p.root, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if s := reopened.Progress.Lines[id]; !s.UseOriginal || s.Audio != take.Audio || !s.Reviewed {
+		t.Fatal(s)
+	}
+	if _, err := os.Stat(intent); !os.IsNotExist(err) {
+		t.Fatal("замена осталась незавершённой", err)
 	}
 }

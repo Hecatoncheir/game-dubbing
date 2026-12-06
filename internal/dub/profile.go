@@ -48,12 +48,14 @@ type packedFile struct {
 	Timelines            map[string]timelineSpec `yaml:"timelines,omitempty" json:",omitempty"`
 }
 type packageSpec struct {
+	Tree    string `yaml:"tree,omitempty" json:",omitempty"`
 	Archive string
 	Files   []packedFile
 }
 type lineState struct {
 	MaxSpeed          float64 `yaml:"max_speech_speed,omitempty"`
 	Reviewed          bool    `yaml:"listened,omitempty"`
+	UseOriginal       bool    `yaml:"use_original,omitempty" json:",omitempty"`
 	State             string  `yaml:"state"`
 	Translated        bool    `yaml:"translated"`
 	Adapted           bool    `yaml:"adapted,omitempty"`
@@ -67,15 +69,19 @@ type lineState struct {
 	GeneratedText     string  `yaml:"generated_translation_sha256,omitempty"`
 	Problem           string  `yaml:"problem,omitempty"`
 }
+
+const progressFile = ".game-dubbing/progress.json"
+
 type progress struct {
+	Details                                     string `yaml:"details_file,omitempty" json:"-"`
 	Total, Translated, Adapted, Dubbed, Pending int
 	TranslationPercent                          float64 `yaml:"translation_percent"`
 	Percent                                     float64
-	Archive                                     string `yaml:"archive_status"`
-	ArchiveInput                                string `yaml:"archive_input_sha256,omitempty"`
-	ArchiveHash                                 string `yaml:"archive_sha256,omitempty"`
-	Lines                                       map[string]lineState
-	Characters                                  map[string]string
+	Archive                                     string                     `yaml:"archive_status"`
+	ArchiveInput                                string                     `yaml:"archive_input_sha256,omitempty"`
+	ArchiveHash                                 string                     `yaml:"archive_sha256,omitempty"`
+	Lines                                       map[string]lineState       `yaml:"lines,omitempty"`
+	Characters                                  map[string]string          `yaml:"characters,omitempty"`
 	Transcripts                                 map[string]transcriptState `yaml:"transcripts,omitempty"`
 }
 type transcriptState struct {
@@ -156,7 +162,7 @@ func (p *profile) validate(stage string) error {
 		}
 		return nil
 	}
-	if len(p.Characters) == 0 && !(stage == "status" && len(p.Lines) == 0 && p.Subtitles != nil) {
+	if len(p.Characters) == 0 && !p.treeOnly() && !(stage == "status" && len(p.Lines) == 0 && p.Subtitles != nil) {
 		return fmt.Errorf("нужны персонажи в characters или lines")
 	}
 	dirs := p.Paths.dirs()
@@ -187,7 +193,18 @@ func (p *profile) validate(stage string) error {
 		}
 		ids[l.ID] = true
 	}
-	if stage == "characters" || stage == "status" && len(p.Lines) == 0 {
+	if stage == "characters" || stage == "status" && len(p.Lines) == 0 && p.Package.Tree == "" {
+		return nil
+	}
+	if p.Package.Tree != "" {
+		if !localPath(p.Package.Archive) || path.Ext(p.Package.Archive) != ".zip" || !localPath(p.Package.Tree) || len(p.Package.Files) != 0 {
+			return fmt.Errorf("для package.tree нужны имя архива .zip и относительный путь к папке с готовыми файлами. Выберите один способ упаковки: tree или files")
+		}
+		for _, reserved := range []string{p.Paths.Dist, ".game-dubbing", reviewDir} {
+			if p.Package.Tree == reserved || strings.HasPrefix(reserved, p.Package.Tree+"/") || strings.HasPrefix(p.Package.Tree, reserved+"/") {
+				return fmt.Errorf("каталог package.tree пересекается со служебным каталогом %s", reserved)
+			}
+		}
 		return nil
 	}
 	if len(p.Lines) == 0 {
@@ -242,6 +259,10 @@ func (p *profile) validate(stage string) error {
 	return nil
 }
 
+func (p *profile) treeOnly() bool {
+	return p.Package.Tree != "" && len(p.Lines) == 0
+}
+
 func (p *profile) characterDefaults() {
 	discover := p.Characters == nil
 	if discover {
@@ -289,6 +310,21 @@ func readProfile(root, stage string) (*profile, error) {
 	if err = yaml.Unmarshal(raw, &p.document); err != nil {
 		return nil, err
 	}
+	if p.Progress.Details != "" {
+		if p.Progress.Details != progressFile {
+			return nil, fmt.Errorf("неверный путь progress.details_file: %s", p.Progress.Details)
+		}
+		data, err := os.ReadFile(p.file(progressFile, ""))
+		if err != nil {
+			return nil, err
+		}
+		var saved progress
+		if err = json.Unmarshal(data, &saved); err != nil {
+			return nil, fmt.Errorf("%s: %w", progressFile, err)
+		}
+		p.Progress = saved
+		p.Progress.Details = progressFile
+	}
 	p.characterDefaults()
 	if err = p.validate(stage); err != nil {
 		return nil, err
@@ -318,8 +354,18 @@ func (p *profile) save() error {
 	root := *document.Content[0]
 	root.Content = slices.Clone(root.Content)
 	document.Content = []*yaml.Node{&root}
+	data, err := json.Marshal(p.Progress)
+	if err != nil {
+		return err
+	}
+	if err = atomicWrite(p.file(progressFile, ""), data); err != nil {
+		return err
+	}
+	summary := p.Progress
+	summary.Details = progressFile
+	summary.Lines, summary.Characters, summary.Transcripts = nil, nil, nil
 	var next yaml.Node
-	if err := next.Encode(p.Progress); err != nil {
+	if err := next.Encode(summary); err != nil {
 		return err
 	}
 	var index int
@@ -331,7 +377,7 @@ func (p *profile) save() error {
 	}
 	if index != 0 {
 		var previous progress
-		if root.Content[index].Decode(&previous) == nil && reflect.DeepEqual(previous, p.Progress) {
+		if root.Content[index].Decode(&previous) == nil && reflect.DeepEqual(previous, summary) {
 			return nil
 		}
 		root.Content[index] = &next

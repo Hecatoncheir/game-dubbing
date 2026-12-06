@@ -127,7 +127,7 @@ func (p *profile) prepareCharacter(ctx context.Context, name string, r *recorder
 		return nil
 	}
 	if !r.initialized && r.startErr == nil {
-		r.startErr = r.start(ctx, true)
+		r.startErr = r.start(ctx, true, 0)
 	}
 	if r.startErr != nil {
 		return r.startErr

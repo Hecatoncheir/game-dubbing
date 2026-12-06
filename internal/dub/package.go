@@ -11,7 +11,11 @@ import (
 	"game-dubbing/internal/activity"
 )
 
-func (p *profile) archiveInput() string {
+func (p *profile) archiveInput(ctx context.Context) string {
+	if p.Package.Tree != "" {
+		hash, _, _ := p.packTree(ctx, nil)
+		return hash
+	}
 	inputs := map[string]string{}
 	for id, l := range p.Progress.Lines {
 		inputs[id] = l.Audio
@@ -80,6 +84,9 @@ func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
 }
 
 func (s packageSpec) workUnits() int {
+	if s.Tree != "" {
+		return 1
+	}
 	total := len(s.Files)
 	for _, file := range s.Files {
 		total += len(file.Samples) + len(file.Timelines)
@@ -151,6 +158,44 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	z := zip.NewWriter(tmp)
+	var input string
+	if p.Package.Tree != "" {
+		input, total, err = p.packTree(ctx, z)
+	} else {
+		err = p.packFiles(ctx, z, steam, total)
+		if err == nil {
+			input = p.archiveInput(ctx)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	activity.Action(ctx, "Завершение записи ZIP")
+	if err = z.Close(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	hash, err := fileDigest(tmp.Name())
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), output); err != nil {
+		return err
+	}
+	p.Progress.ArchiveInput = input
+	p.Progress.ArchiveHash = hash
+	p.Progress.Archive = "ready"
+	activity.Step(ctx, packStage, total, total, "")
+	activity.Printf(ctx, "Собран архив: %s\n", output)
+	return nil
+}
+
+func (p *profile) packFiles(ctx context.Context, z *zip.Writer, steam string, total int) error {
 	done := 0
 	track := func(parts int, item string) { activity.Step(ctx, packStage, done+parts, total, item) }
 	for _, f := range p.Package.Files {
@@ -183,27 +228,5 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 			track(0, "")
 		}
 	}
-	activity.Action(ctx, "Завершение записи ZIP")
-	if err = z.Close(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	hash, err := fileDigest(tmp.Name())
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp.Name(), output); err != nil {
-		return err
-	}
-	p.Progress.ArchiveInput = p.archiveInput()
-	p.Progress.ArchiveHash = hash
-	p.Progress.Archive = "ready"
-	activity.Step(ctx, packStage, total, total, "")
-	activity.Printf(ctx, "Собран архив: %s\n", output)
 	return nil
 }

@@ -2,7 +2,6 @@ package dub
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -104,7 +103,7 @@ func (p *profile) report() {
 	for _, name := range slices.Sorted(maps.Keys(s.Characters)) {
 		fmt.Printf("  %s — %s\n", name, voiceLabels[s.Characters[name]])
 	}
-	if s.Total == 0 {
+	if s.Total == 0 && p.Package.Tree == "" {
 		fmt.Println("Реплики для сборки ещё не заданы.")
 		return
 	}
@@ -195,53 +194,67 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	if t, ok := p.Progress.Transcripts[l.ID]; ok && english != "" && t.Text != signature(english) {
 		delete(p.Progress.Transcripts, l.ID)
 	}
-	if !s.Translated && !s.Official && p.needsTranscript(l.ID, english, original) {
-		s.State = "pending_source"
+	s, prepared := p.inspectPrepared(l, s, english, text, original)
+	if old.UseOriginal {
+		if old.Audio == original {
+			wav, err := fileDigest(p.file(p.Paths.Translate, l.ID+".wav"))
+			if err == nil && wav == original {
+				s.Audio, s.State, s.Problem, s.MaxSpeed = wav, "ready", "", 1
+				s.UseOriginal, s.Reviewed = true, true
+			}
+		}
 		return s
 	}
-	if !s.Translated {
+	if !s.Translated || s.State == "blocked" {
 		return s
 	}
-	prepared, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
-	if err != nil && !os.IsNotExist(err) {
-		s.State, s.Problem = "blocked", err.Error()
-		return s
-	}
-	key := p.adaptationKey(l, text, original)
-	s.Adapted = prepared != "" && (old.AdaptSource == "" || old.AdaptSource == key)
-	if s.Adapted {
-		s.AdaptSource = key
-	} else {
-		s.State = "pending_adaptation"
-	}
-	voice := p.voices[l.Character]
-	if !s.Adapted || voice.vector == nil {
+	if s.Input == "" {
 		s.Input, s.Audio, s.Words = old.Input, old.Audio, old.Words
 		s.PhoneticSpelling = old.PhoneticSpelling
 		s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
 		return s
 	}
-	s.Input = p.renderInput(l, english, prepared, original, s.Official)
 	if old.Input != s.Input || old.Audio == "" || old.Words == "" {
 		return s
 	}
-	if !old.PhoneticSpelling && old.Words != fmt.Sprintf("%x", sha256.Sum256([]byte(prepared+"\n"))) {
+	if !old.PhoneticSpelling && old.Words != textDigest([]byte(prepared+"\n")) {
 		return s
 	}
 	wav, err := fileDigest(p.file(p.Paths.Translate, l.ID+".wav"))
 	if err != nil || wav != old.Audio {
 		return s
 	}
-	words, err := fileDigest(p.file(p.Paths.Translate, l.ID+".txt"))
-	if err != nil || words != old.Words {
-		return s
-	}
 	s.Audio = wav
-	s.Words = words
+	s.Words = old.Words
 	s.PhoneticSpelling = old.PhoneticSpelling
 	s.State = "ready"
 	s.MaxSpeed, s.Reviewed = old.MaxSpeed, old.Reviewed
 	return s
+}
+
+func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, original string) (lineState, string) {
+	if !s.Translated && !s.Official && p.needsTranscript(l.ID, english, original) {
+		s.State = "pending_source"
+	}
+	if !s.Translated {
+		return s, ""
+	}
+	prepared, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
+	if err != nil && !os.IsNotExist(err) {
+		s.State, s.Problem = "blocked", err.Error()
+		return s, ""
+	}
+	key := p.adaptationKey(l, text, original)
+	s.Adapted = prepared != "" && (s.AdaptSource == "" || s.AdaptSource == key)
+	if s.Adapted {
+		s.AdaptSource = key
+	} else {
+		s.State = "pending_adaptation"
+	}
+	if s.Adapted && p.voices[l.Character].vector != nil {
+		s.Input = p.renderInput(l, english, prepared, original, s.Official)
+	}
+	return s, prepared
 }
 
 func (p *profile) renderInput(l lineSpec, english, prepared, original string, official bool) string {
@@ -266,7 +279,7 @@ func (p *profile) inspect(ctx context.Context) error {
 	p.Progress.Lines = lines
 	p.summarize()
 	p.Progress.Archive = "pending"
-	if p.allVoicesReady() && p.Progress.Pending == 0 && p.Progress.ArchiveInput != "" && p.Progress.ArchiveInput == p.archiveInput() {
+	if (p.treeOnly() || p.allVoicesReady()) && p.Progress.Pending == 0 && p.Progress.ArchiveInput != "" && p.Progress.ArchiveInput == p.archiveInput(ctx) {
 		h, e := fileDigest(p.file(p.Paths.Dist, p.Package.Archive))
 		if e == nil && h == p.Progress.ArchiveHash {
 			p.Progress.Archive = "ready"
@@ -296,10 +309,6 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	if err != nil {
 		return lineState{}, err
 	}
-	words := p.file(p.Paths.Translate, l.ID+".txt")
-	if err = atomicWrite(words, []byte(spoken+"\n")); err != nil {
-		return lineState{}, err
-	}
 	s := p.inspectLine(l, p.Progress.Lines[l.ID])
 	if s.Input == "" {
 		return s, fmt.Errorf("не удалось подтвердить исходные файлы %s", l.ID)
@@ -308,10 +317,7 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	if err != nil {
 		return s, err
 	}
-	s.Words, err = fileDigest(words)
-	if err != nil {
-		return s, err
-	}
+	s.Words = textDigest([]byte(spoken + "\n"))
 	s.State = "ready"
 	s.PhoneticSpelling = spoken != text
 	s.MaxSpeed, s.Reviewed = speed, false
@@ -362,6 +368,9 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 	if stage == "subtitles" {
 		return p.importSubtitles(ctx, steam, p.Subtitles.Episodes)
 	}
+	if err := p.migrateSpokenTexts(ctx); err != nil {
+		return err
+	}
 	if err := p.inspect(ctx); err != nil {
 		return err
 	}
@@ -384,6 +393,9 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 	if stage == "status" {
 		p.report()
 		return p.save()
+	}
+	if p.treeOnly() && (stage == "build" || stage == "pack") {
+		return errors.Join(p.processStages(ctx, "pack", steam), p.save())
 	}
 	for _, dir := range p.Paths.dirs() {
 		if err := os.MkdirAll(p.file(dir, ""), 0755); err != nil {
@@ -421,7 +433,7 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 			return err
 		}
 	}
-	if !p.allVoicesReady() || p.Progress.Pending != 0 {
+	if !p.treeOnly() && (!p.allVoicesReady() || p.Progress.Pending != 0) {
 		return fmt.Errorf("для упаковки нужны все голоса и реплики, осталось озвучить %d", p.Progress.Pending)
 	}
 	if err := p.pack(ctx, steam); err != nil {
@@ -476,6 +488,9 @@ func (p *profile) processSpeech(ctx context.Context, stage string) error {
 }
 
 func (step lineStep) needed(s lineState) bool {
+	if s.UseOriginal {
+		return false
+	}
 	if s.State == "blocked" {
 		return true
 	}

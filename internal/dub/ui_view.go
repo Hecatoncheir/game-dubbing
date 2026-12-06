@@ -72,6 +72,9 @@ func profileMeters(p *profile) []string {
 func profileDetails(p *profile) []string {
 	s := p.Progress
 	lines := profileMeters(p)
+	if p.treeOnly() {
+		return []string{"Каталог установки · " + clean(p.Package.Tree), "Архив · " + archiveLabel(s.Archive)}
+	}
 	if len(p.Lines) == 0 {
 		return append(lines, "Добавьте реплики в lines для сборки.")
 	}
@@ -302,7 +305,7 @@ func (m *dashboard) View() string {
 	case reviewPage:
 		keys = "↑↓ выбор · Enter реплика · Esc назад"
 	case reviewLinePage:
-		keys = "1/2/3 слушать · E правка · ↑↓ прокрутка · Esc назад"
+		keys = "1/2/3 слушать · O использовать оригинал · E правка · ↑↓ прокрутка · Esc назад"
 	case reviewEditPage:
 		keys = "Enter записать пробу · Esc обычный режим"
 		if m.review != nil && !m.review.insert {

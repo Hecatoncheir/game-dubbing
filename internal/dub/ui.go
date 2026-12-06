@@ -78,6 +78,9 @@ func (m *dashboard) availableStages() []gameStage {
 	if g == nil || g.profile == nil {
 		return stages[:1]
 	}
+	if g.profile.treeOnly() {
+		return []gameStage{{"pack", "Собрать архив"}}
+	}
 	items := stages
 	if len(g.profile.Lines) == 0 {
 		items = stages[1:2]

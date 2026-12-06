@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,7 @@ var errPronunciation = errors.New("Vosk не смог произнести те�
 const voskModelDir = "vosk-model-tts-ru-0.9-multi"
 
 type recorder struct {
+	encoderLimit                              uint64
 	sessionRSSMiB                             uint64
 	originalText                              string
 	reference                                 string
@@ -64,7 +66,7 @@ func (r *recorder) graphs(root string, encoderOnly bool) []speechGraph {
 	return graphs
 }
 
-func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
+func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum uint64) error {
 	activity.Action(ctx, "Загрузка моделей речи")
 	var root string
 	var err error
@@ -88,7 +90,11 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 	if gpu {
 		// Контекст CUDA и служебные буферы библиотек находятся вне арен.
 		minimum := uint64(448 * mib)
-		for _, g := range graphs {
+		for i := range graphs {
+			g := &graphs[i]
+			if g.session == &r.encoder {
+				g.base = max(g.base, encoderMinimum)
+			}
 			minimum += g.base
 			weights += g.weight
 		}
@@ -118,6 +124,10 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool) error {
 		var limit uint64
 		if gpu {
 			limit = g.base + extra/weights*g.weight
+			if g.session == &r.encoder {
+				r.encoderLimit = limit
+			}
+			activity.Log(ctx, "Лимит арены CUDA", "граф", filepath.Base(g.path), "лимит_байт", limit)
 		}
 		opts, err := speechOptions(limit)
 		if err != nil {
@@ -196,8 +206,27 @@ func enableCUDA(opts *ort.SessionOptions, limit uint64) error {
 	return nil
 }
 
+var arenaMessage = regexp.MustCompile(`Available memory of ([0-9]+) is smaller than requested bytes of ([0-9]+)`)
+
+type arenaShortfall struct {
+	cause                error
+	available, requested uint64
+}
+
+func (e *arenaShortfall) Error() string {
+	return fmt.Sprintf("%s: в арене CUDA доступно %s, для одного тензора нужно %s: %v", errVRAM, readableSize(e.available), readableSize(e.requested), e.cause)
+}
+func (e *arenaShortfall) Unwrap() []error { return []error{errVRAM, e.cause} }
+
 func speechMemoryError(ctx context.Context, err error) error {
 	if models.DeviceFrom(ctx) == models.GPU {
+		if m := arenaMessage.FindStringSubmatch(err.Error()); m != nil && strings.Contains(err.Error(), "BFCArena") {
+			free, e1 := strconv.ParseUint(m[1], 10, 64)
+			want, e2 := strconv.ParseUint(m[2], 10, 64)
+			if e1 == nil && e2 == nil && want > free {
+				return &arenaShortfall{err, free, want}
+			}
+		}
 		text := strings.ToLower(err.Error())
 		if strings.Contains(text, "failed to allocate memory") || strings.Contains(text, "out of memory") || strings.Contains(text, "cudaerrormemoryallocation") {
 			return fmt.Errorf("%w: модели речи не поместились в бюджет GPU. Освободите видеопамять или продолжите на CPU: %w", errVRAM, err)
@@ -283,7 +312,7 @@ func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, erro
 
 func (r *recorder) ensureSpeech(ctx context.Context) error {
 	if !r.initialized && r.startErr == nil {
-		r.startErr = r.start(ctx, false)
+		r.startErr = r.start(ctx, false, 0)
 	}
 	return r.startErr
 }
