@@ -14,9 +14,9 @@ import (
 )
 
 type options struct {
-	reference, output, text, previous string
-	speaker                           int
-	voice                             []float32
+	reference, output, text, previous, english string
+	speaker                                    int
+	voice                                      []float32
 }
 
 func parseArgs(args []string) (options, error) {
@@ -28,7 +28,7 @@ func parseArgs(args []string) (options, error) {
 	}
 	flags.StringVar(&o.text, "text", "", "Русский текст реплики")
 	flags.Bool("exact-text", true, "Для совместимости. Русский текст всегда озвучивается дословно.")
-	flags.String("english", "", "Для совместимости с прежними командами")
+	flags.StringVar(&o.english, "english", "", "Исходная реплика для выбора ударений и сопоставления смысловых частей")
 	flags.StringVar(&o.previous, "previous", "", "Готовая озвучка исходного русского текста тем же голосом")
 	flags.IntVar(&o.speaker, "speaker", 0, "Исходный голос Vosk, от 0 до 4")
 	if err := flags.Parse(args); err != nil {
@@ -120,6 +120,7 @@ func render(ctx context.Context, o options, speech *recorder) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	speech.originalText = o.english
 	recording := o.previous
 	if recording == "" {
 		recording = filepath.Join(dir, "voice.wav")
@@ -134,10 +135,10 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	spoken := speech.frontend.readingFor(o.text)
 	activity.Printf(ctx, "Исходная фраза  %.3f с  %s\n", audio.seconds(), spoken)
 	activity.Action(ctx, "Rubber Band подгоняет длительность")
-	if err := fit(ctx, recording, ref, dir, o.output); err != nil {
+	if err := fit(ctx, recording, ref, dir, o); err != nil {
 		return err
 	}
-	activity.Printf(ctx, "Озвучено «%s». Изменение темпа %+.2f %%. Сохранено %d отсчётов в %s.\n",
-		spoken, (audio.seconds()/ref.seconds()-1)*100, ref.Frames, o.output)
+	activity.Printf(ctx, "Озвучено «%s». Сохранено %d отсчётов в %s.\n",
+		spoken, ref.Frames, o.output)
 	return nil
 }

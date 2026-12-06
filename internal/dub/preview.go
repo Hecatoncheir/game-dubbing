@@ -10,14 +10,14 @@ import (
 // Один файл на реплику. Контрольная сумма привязывает PCM к исходнику, тексту и голосу Vosk.
 type voskPreview struct{ path, key string }
 
-func (p *profile) preview(id, text, adaptation string, speaker int) voskPreview {
+func (p *profile) preview(id, text, adaptation string, speaker int, original string) voskPreview {
 	root, err := filepath.Abs(p.root)
 	cache, e := os.UserCacheDir()
 	if err != nil || e != nil {
 		return voskPreview{}
 	}
 	path := filepath.Join(cache, "game-dubbing", "vosk", signature(root, id)+".pcm")
-	return voskPreview{path, signature("vosk-0.9/pcm16-v1", adaptation, text, speaker)}
+	return voskPreview{path, signature("vosk-0.9/context-stress-v2", adaptation, text, speaker, original)}
 }
 
 func (v voskPreview) digest(pcm []byte) []byte {

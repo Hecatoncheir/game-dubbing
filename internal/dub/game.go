@@ -211,9 +211,9 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		s.PhoneticSpelling = old.PhoneticSpelling
 		return s
 	}
-	// Сохраняем совместимость с контрольными суммами дублей из версий до дословной озвучки.
+	// Смена алгоритма ритма или ударений обновляет WAV при следующей озвучке.
 	l.Exact = l.Exact || s.Official
-	s.Input = signature("vosk-0.9/openvoice-v2/2", model, encoderSHA, l, english, prepared, original, voice.referenceHash, voice.fingerprintHash, c.Speaker)
+	s.Input = signature("vosk-0.9/openvoice-v2/rhythm-stress-1", model, encoderSHA, l, english, prepared, original, voice.referenceHash, voice.fingerprintHash, c.Speaker)
 	if spoken := p.spokenText(prepared); spoken != prepared {
 		s.Input = signature(s.Input, spoken)
 	}
@@ -281,7 +281,11 @@ func (p *profile) renderLine(ctx context.Context, l lineSpec, r *recorder) (line
 	}
 	r.speaker = p.Characters[l.Character].Speaker
 	o := options{text: p.spokenText(text), reference: p.file(p.Paths.Original, l.ID+".wav"), output: p.file(p.Paths.Translate, l.ID+".wav")}
-	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker).load()
+	o.english, err = p.sourceText(l.ID)
+	if err != nil {
+		return lineState{}, err
+	}
+	o.voice = p.preview(l.ID, o.text, p.Progress.Lines[l.ID].AdaptSource, r.speaker, o.english).load()
 	if err := os.MkdirAll(filepath.Dir(o.output), 0755); err != nil {
 		return lineState{}, err
 	}

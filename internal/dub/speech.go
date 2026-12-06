@@ -18,6 +18,7 @@ var errPronunciation = errors.New("Vosk не смог произнести те�
 const voskModelDir = "vosk-model-tts-ru-0.9-multi"
 
 type recorder struct {
+	originalText                              string
 	reference                                 string
 	speaker                                   int
 	initialized                               bool
@@ -113,6 +114,17 @@ func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, erro
 	seq, err := r.frontend.encodeForSpeech(ctx, text)
 	if err != nil {
 		return nil, err
+	}
+	spoken := r.frontend.readingFor(text)
+	accented, err := r.frontend.contextStress(ctx, spoken, r.originalText)
+	if err != nil {
+		return nil, err
+	}
+	if accented != spoken {
+		seq, err = r.frontend.encode(accented)
+		if err != nil {
+			return nil, err
+		}
 	}
 	n := int64(len(seq.tokens))
 	mask := make([]int64, n)

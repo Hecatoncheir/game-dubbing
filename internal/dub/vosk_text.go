@@ -22,6 +22,8 @@ type voskText struct {
 	ids        map[string]int64
 	vocab      map[string]int64
 	dictionary map[string]pronunciation
+	variants   map[string]map[string]pronunciation
+	stresses   map[[2]string]string
 	readings   map[string]string
 }
 
@@ -58,7 +60,7 @@ func loadVoskText(dir string) (*voskText, error) {
 	if config.Type != "multistream_v1" || config.Audio.Rate != voiceRate {
 		return nil, fmt.Errorf("неподходящая конфигурация Vosk %q", config.Type)
 	}
-	v := &voskText{ids: config.Phones, vocab: make(map[string]int64), dictionary: make(map[string]pronunciation)}
+	v := &voskText{ids: config.Phones, vocab: make(map[string]int64), dictionary: make(map[string]pronunciation), variants: make(map[string]map[string]pronunciation)}
 	var line int64
 	err = scanFile(filepath.Join(dir, "bert", "vocab.txt"), func(s string) error {
 		v.vocab[s] = line
@@ -83,9 +85,7 @@ func loadVoskText(dir string) (*voskText, error) {
 		if err != nil {
 			return err
 		}
-		if old, ok := v.dictionary[word]; !ok || prob > old.prob {
-			v.dictionary[word] = pronunciation{prob, phones}
-		}
+		v.addPronunciation(word, pronunciation{prob, phones})
 		return nil
 	})
 	return v, err
@@ -165,7 +165,13 @@ func (v *voskText) encode(text string) (voskSequence, error) {
 		}
 		// Словарь хранит произношение целого слова, в том числе слов с дефисом.
 		word := strings.ToLower(s)
-		sounds := strings.Fields(v.dictionary[word].phones)
+		entry := v.dictionary[word]
+		if strings.Contains(word, "+") {
+			if explicit, ok := v.variants[strings.ReplaceAll(word, "+", "")][word]; ok {
+				entry = explicit
+			}
+		}
+		sounds := strings.Fields(entry.phones)
 		if len(sounds) == 0 {
 			sounds = guessPhones(word)
 		}

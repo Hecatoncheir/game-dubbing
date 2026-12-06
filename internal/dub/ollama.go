@@ -70,8 +70,12 @@ func pullGigaChat(ctx context.Context) error {
 	return nil
 }
 
-func requestChatField(ctx context.Context, field, instruction, input string, seed int) (string, error) {
-	format := map[string]any{"type": "object", "properties": map[string]any{field: map[string]string{"type": "string"}}, "required": []string{field}, "additionalProperties": false}
+func requestChatField(ctx context.Context, field, instruction, input string, seed int, choices ...string) (string, error) {
+	prop := map[string]any{"type": "string"}
+	if len(choices) > 0 {
+		prop["enum"] = choices
+	}
+	format := map[string]any{"type": "object", "properties": map[string]any{field: prop}, "required": []string{field}, "additionalProperties": false}
 	return postChat(ctx, map[string]any{
 		"model": model, "stream": false, "format": format,
 		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},

@@ -68,6 +68,10 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 	if err := r.ensureSpeech(ctx); err != nil {
 		return lineState{}, err
 	}
+	r.originalText, err = p.sourceText(line.ID)
+	if err != nil {
+		return lineState{}, err
+	}
 	r.speaker = p.Characters[line.Character].Speaker
 	measure := func(text string) (timedPhrase, error) {
 		text = p.spokenText(text)
@@ -88,7 +92,7 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 	activity.Printf(ctx, "Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
 	old := p.Progress.Lines[line.ID]
 	old.AdaptSource = p.adaptationKey(line, subtitle, original)
-	if err := p.preview(line.ID, best.text, old.AdaptSource, r.speaker).save(best.voice); err != nil {
+	if err := p.preview(line.ID, best.text, old.AdaptSource, r.speaker, r.originalText).save(best.voice); err != nil {
 		activity.Printf(ctx, "Пробу Vosk не удалось сохранить: %v\n", err)
 	}
 	return p.inspectLine(line, old), nil

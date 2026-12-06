@@ -52,7 +52,11 @@ func runAudioTool(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-func fit(ctx context.Context, path string, ref wavInfo, dir, output string) error {
+func stretch(ctx context.Context, source, fitted string, frames int, rate int) error {
+	return runAudioTool(ctx, "rubberband", "-q", "-3", "-D", fmt.Sprintf("%.12f", float64(frames)/float64(rate)), source, fitted)
+}
+
+func fit(ctx context.Context, path string, ref wavInfo, dir string, o options) error {
 	source := filepath.Join(dir, "resampled.wav")
 	if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
 		"-af", "aresample=resampler=soxr:precision=20", "-ar", strconv.Itoa(ref.Rate),
@@ -60,8 +64,30 @@ func fit(ctx context.Context, path string, ref wavInfo, dir, output string) erro
 		return err
 	}
 	fitted := filepath.Join(dir, "fitted.wav")
-	if err := runAudioTool(ctx, "rubberband", "-q", "-3", "-D",
-		fmt.Sprintf("%.12f", ref.seconds()), source, fitted); err != nil {
+	info, err := probe(ctx, source)
+	if err != nil {
+		return err
+	}
+	original, err := detectPhrasing(ctx, o.reference, int(ref.Frames), ref.Rate)
+	if err != nil {
+		return err
+	}
+	dub, err := detectPhrasing(ctx, source, int(info.Frames), ref.Rate)
+	if err != nil {
+		return err
+	}
+	if original.speech.length() >= ref.Rate/10 && dub.speech.length() >= ref.Rate/10 && info.Channels <= 2 && ref.Frames < int64(1<<32-44)/int64(2*info.Channels) && (original.speech.length() != int(ref.Frames) || len(original.pauses) > 0) {
+		pcm, err := readWave(source)
+		if err != nil {
+			return err
+		}
+		if pcm.frames() != int(info.Frames) {
+			return fmt.Errorf("не совпала длина исходной записи")
+		}
+		if err := fitPhrases(ctx, pcm, original, dub, ref, o, dir, fitted); err != nil {
+			return err
+		}
+	} else if err := stretch(ctx, source, fitted, int(ref.Frames), ref.Rate); err != nil {
 		return err
 	}
 	got, err := probe(ctx, fitted)
@@ -72,5 +98,5 @@ func fit(ctx context.Context, path string, ref wavInfo, dir, output string) erro
 		return fmt.Errorf("ожидалось %d отсчётов при %d Гц, получено %d при %d Гц",
 			ref.Frames, ref.Rate, got.Frames, got.Rate)
 	}
-	return os.Rename(fitted, output)
+	return os.Rename(fitted, o.output)
 }

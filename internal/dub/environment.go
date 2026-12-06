@@ -141,6 +141,15 @@ func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
 			continue
 		}
 		text = p.spokenText(text)
+		if state.Adapted {
+			source, _ := p.sourceText(line.ID)
+			if p.preview(line.ID, text, state.AdaptSource, p.Characters[line.Character].Speaker, source).load() != nil {
+				continue
+			}
+		}
+		if v.hasAmbiguity(text) {
+			return true
+		}
 		if _, err := v.encode(text); err != nil && len(v.unreadableParts(text)) > 0 {
 			return true
 		}
