@@ -221,6 +221,9 @@ func (m *dashboard) View() string {
 	if m.width < 1 || m.height < 1 {
 		return ""
 	}
+	if j := m.live; j != nil && j.quit && j.ended.IsZero() {
+		return j.exitView(m.width, m.height, time.Now())
+	}
 	if m.height < 8 || m.width < 28 {
 		if m.live != nil {
 			return ansi.Truncate("Операция · Esc остановить", m.width, "…")
@@ -315,7 +318,7 @@ func (m *dashboard) View() string {
 		keys = "j/k прокрутка · ? / Esc назад"
 	}
 	if j := m.live; j != nil {
-		keys = "Esc остановить   Q / Ctrl+C сохранить и выйти"
+		keys = "Q закончить шаг и выйти   Esc остановить   Ctrl+C прервать и выйти"
 		if !j.ended.IsZero() {
 			keys = "Enter назад   Q выход"
 			if j.err != nil && !j.stopping {

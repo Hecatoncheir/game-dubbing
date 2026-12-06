@@ -72,6 +72,9 @@ func recoverableShortfall(err error) *vramShortfall {
 func resumeOnVRAM(ctx context.Context, progress func() int, work func(context.Context) error) error {
 	lastRetry := -1
 	for {
+		if err := nextUnit(ctx); err != nil {
+			return err
+		}
 		err := withVRAM(ctx, work)
 		shortage := recoverableShortfall(err)
 		if shortage == nil || ctx.Err() != nil {

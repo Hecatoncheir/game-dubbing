@@ -86,6 +86,9 @@ func lockProfile(root, stage string) (*profile, *os.File, error) {
 		return nil, nil, fmt.Errorf("профиль занят: %w", err)
 	}
 	p, err := readProfile(root, stage)
+	if err == nil && stage != "subtitles" {
+		err = p.migrateCharacterFiles()
+	}
 	// Переносим старую контрольную точку до изменения файлов очередной реплики.
 	if err == nil && stage != "subtitles" && p.Progress.Details == "" && len(p.Progress.Lines) > 0 {
 		err = p.save()

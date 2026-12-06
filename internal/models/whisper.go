@@ -88,7 +88,7 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 			if len(out) > 3000 {
 				out = out[len(out)-3000:]
 			}
-			return fmt.Errorf("сборка whisper-cli (CMake и C++): %w\n%s", err, out)
+			return fmt.Errorf("сборка whisper-cli (CMake и C++): %w\n%s", activity.CommandError(ctx, err), out)
 		}
 	}
 	return os.Rename(filepath.Join(dir, "build", "bin", "whisper-cli"), binary)

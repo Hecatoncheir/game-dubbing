@@ -77,13 +77,16 @@ func validVector(v []float32) bool {
 	return nonzero
 }
 
-func (p *profile) characterFiles(c character) characterFiles {
+func (p *profile) characterFiles(name string, c character) characterFiles {
 	var files characterFiles
 	files.referenceHash, files.err = fileDigest(p.file(p.Paths.Original, c.Reference))
 	if files.err != nil {
 		return files
 	}
 	raw, err := os.ReadFile(p.file(p.Paths.Characters, c.Fingerprint))
+	if os.IsNotExist(err) && p.hasLegacyFingerprint(name, c) {
+		raw, err = os.ReadFile(p.file(p.Paths.Characters, name+".json"))
+	}
 	if os.IsNotExist(err) {
 		return files
 	}
@@ -148,7 +151,7 @@ func (p *profile) inspectVoices() {
 	p.voices = make(map[string]characterFiles, len(p.Characters))
 	p.Progress.Characters = make(map[string]string, len(p.Characters))
 	for name, c := range p.Characters {
-		files := p.characterFiles(c)
+		files := p.characterFiles(name, c)
 		p.voices[name] = files
 		state := "pending"
 		if files.vector != nil {
@@ -181,7 +184,7 @@ func (p *profile) prepareVoices(ctx context.Context) error {
 	defer r.close()
 	var failures []error
 	for _, name := range slices.Sorted(maps.Keys(p.Characters)) {
-		if err := ctx.Err(); err != nil {
+		if err := nextUnit(ctx); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
 		if p.voices[name].vector != nil {

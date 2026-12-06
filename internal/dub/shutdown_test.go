@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"game-dubbing/internal/activity"
 )
@@ -61,6 +62,77 @@ func TestInterruptedRecordingKeepsPreparedText(t *testing.T) {
 	record.run = func(lineSpec) (lineState, error) { state.State = "ready"; return state, nil }
 	if err := p.processLines(context.Background(), adapt, record); err != nil || p.Progress.Dubbed != 1 {
 		t.Fatal(p.Progress, err)
+	}
+}
+
+func TestGracefulExitSavesFinishedStepBeforeNext(t *testing.T) {
+	p := shutdownProfile(t)
+	stop := make(chan struct{})
+	ctx := context.WithValue(context.Background(), stopAfterUnitKey{}, (<-chan struct{})(stop))
+	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
+		close(stop)
+		if ctx.Err() != nil {
+			t.Fatal("текущая реплика отменена")
+		}
+		err := atomicWrite(p.file(p.Paths.DubText, l.ID+".txt"), []byte("Раз\n"))
+		return p.inspectLine(l, p.Progress.Lines[l.ID]), err
+	}}
+	record := lineStep{audioStage, func(lineSpec) (lineState, error) {
+		t.Fatal("после запроса выхода начался новый шаг")
+		return lineState{}, nil
+	}}
+	if err := p.processLines(ctx, adapt, record); !activity.Canceled(err) {
+		t.Fatal(err)
+	}
+	p, err := readProfile(p.root, "build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := p.Progress.Lines["s/one"]
+	if !state.Adapted || state.State != "pending_dub" {
+		t.Fatal(state)
+	}
+}
+
+func TestWhisperKilledDuringExit(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	put := func(name, script string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	put("ffmpeg", "exit 0")
+	a := transcriber{binary: put("whisper", "touch \"$READY\"\nexec sleep 30")}
+	ready := filepath.Join(dir, "ready")
+	t.Setenv("READY", ready)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	done := make(chan error, 1)
+	go func() { _, err := a.recognize(ctx, "line.wav", "en"); done <- err }()
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Whisper завершился до отмены: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	interrupt()
+	if err := <-done; !activity.Canceled(err) {
+		t.Fatal("ожидалась штатная отмена", err)
+	}
+	a.binary = put("whisper", "kill -KILL $$")
+	if _, err := a.recognize(context.Background(), "line.wav", "en"); err == nil || activity.Canceled(err) {
+		t.Fatal("падение Whisper должно остаться ошибкой", err)
 	}
 }
 

@@ -66,7 +66,7 @@ func TestExistingTranslationHasPriority(t *testing.T) {
 func TestCharacterDefaults(t *testing.T) {
 	p := profile{spec: spec{Lines: []lineSpec{{ID: "ep/intro", Character: "a"}, {ID: "ep/reply", Character: "b"}, {ID: "ep/end", Character: "a"}}}}
 	p.characterDefaults()
-	if len(p.Characters) != 2 || p.Characters["a"].Reference != "ep/intro.wav" || p.Characters["b"].Fingerprint != "b.json" {
+	if len(p.Characters) != 2 || p.Characters["a"].Reference != "ep/intro.wav" || p.Characters["b"].Fingerprint != "b/fingerprint.json" {
 		t.Fatal(p.Characters)
 	}
 	p.Characters = map[string]character{"a": {Reference: "samples/a.wav", Fingerprint: "first.json"}}
@@ -238,7 +238,7 @@ func TestCastBeforeLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.inspect(context.Background())
-	if p.Progress.Total != 0 || p.Progress.Percent != 0 || p.Characters["hero"].Fingerprint != "hero.json" {
+	if p.Progress.Total != 0 || p.Progress.Percent != 0 || p.Characters["hero"].Fingerprint != "hero/fingerprint.json" {
 		t.Fatal(p.Progress)
 	}
 	if _, err := readProfile(root, "build"); err == nil {

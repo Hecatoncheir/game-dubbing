@@ -56,8 +56,8 @@ func processGames(ctx context.Context, dir string) error {
 		return fmt.Errorf("нет профилей игр в %s", dir)
 	}
 	for _, root := range roots {
-		if ctx.Err() != nil {
-			return errors.Join(append(failures, ctx.Err())...)
+		if err := nextUnit(ctx); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
 		if err := processProfile(ctx, root, "build", ""); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
@@ -450,6 +450,9 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 		}
 	}
 	err = p.processStages(ctx, stage, steam)
+	if activity.Canceled(nextUnit(ctx)) {
+		activity.Action(ctx, savingOnExit)
+	}
 	if !activity.Enabled(ctx) && ctx.Err() == nil {
 		p.report()
 	}
@@ -457,6 +460,9 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 }
 
 func (p *profile) processStages(ctx context.Context, stage, steam string) error {
+	if err := nextUnit(ctx); err != nil {
+		return err
+	}
 	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		imported, err := p.importMissingSubtitles(ctx, steam)
 		if err != nil {
@@ -479,6 +485,9 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 		if err != nil || stage != "build" {
 			return err
 		}
+	}
+	if err := nextUnit(ctx); err != nil {
+		return err
 	}
 	if !p.treeOnly() && (!p.allVoicesReady() || p.Progress.Pending != 0) {
 		return fmt.Errorf("для упаковки нужны все голоса и реплики, осталось озвучить %d", p.Progress.Pending)
@@ -605,7 +614,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 	var failures []error
 	for i, l := range p.Lines {
 		for _, step := range steps {
-			if err := ctx.Err(); err != nil {
+			if err := nextUnit(ctx); err != nil {
 				return errors.Join(append(failures, err)...)
 			}
 			if !step.needed(p.Progress.Lines[l.ID]) {

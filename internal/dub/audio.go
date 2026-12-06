@@ -27,7 +27,7 @@ func probe(ctx context.Context, path string) (wavInfo, error) {
 	cmd.Stderr = activity.Stderr(ctx)
 	data, err := cmd.Output()
 	if err != nil {
-		return wavInfo{}, fmt.Errorf("чтение %s: %w", path, err)
+		return wavInfo{}, fmt.Errorf("чтение %s: %w", path, activity.CommandError(ctx, err))
 	}
 	var result struct{ Streams []wavInfo }
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -47,7 +47,7 @@ func runAudioTool(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stderr = activity.Stderr(ctx)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return fmt.Errorf("%s: %w", name, activity.CommandError(ctx, err))
 	}
 	return nil
 }

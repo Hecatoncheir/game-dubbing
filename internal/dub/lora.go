@@ -221,10 +221,14 @@ func (p *profile) indexCorpora(ctx context.Context, only string) error {
 	return nil
 }
 
-func (p *profile) adapterDir(name string) string { return p.file(".game-dubbing/lora", name) }
+func (p *profile) adapterDir(name string) string { return p.file(p.Paths.Characters, name) }
 func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 	dir := p.adapterDir(name)
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	legacy := os.IsNotExist(err)
+	if legacy {
+		data, err = os.ReadFile(p.file(legacyLoRA, filepath.Join(name, "state.json")))
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return adapterState{}, err
 	}
@@ -242,6 +246,9 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 		return adapterState{}, nil
 	}
 	h, err := fileDigest(filepath.Join(dir, key+".gguf"))
+	if legacy && os.IsNotExist(err) {
+		h, err = fileDigest(p.file(legacyLoRA, filepath.Join(name, key+".gguf")))
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return adapterState{}, err
 	}
@@ -255,14 +262,16 @@ func (p *profile) trainingRows(ctx context.Context, c voiceCorpus, tmp string) (
 	var rows []trainingRow
 	var asr transcriber
 	seen := map[string]bool{}
-	for _, clip := range c.clips {
+	for i, clip := range c.clips {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// Отбор заканчивается при исчерпании кандидатов или заполнении выборки.
+		percent := max(100*i/len(c.clips), 100*len(rows)/maxClips)
+		activity.Send(ctx, activity.Event{Message: fmt.Sprintf("Отбор · проверено %d/%d · принято %d · %s", i, len(c.clips), len(rows), clip.ID), Done: percent, Total: 100})
 		src := p.file(p.Paths.Original, clip.ID+".wav")
 		txt := clip.Text
 		if !p.verifiedClip(clip) {
-			activity.Action(ctx, "Проверка оригинала · "+clip.ID)
 			heard, err := asr.recognize(ctx, src, p.SourceLanguage)
 			if errors.Is(err, errNoSpeech) {
 				continue
@@ -378,7 +387,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 func (p *profile) prepareAdapters(ctx context.Context) error {
 	names := slices.Sorted(maps.Keys(p.corpora))
 	for i, name := range names {
-		if err := ctx.Err(); err != nil {
+		if err := nextUnit(ctx); err != nil {
 			return err
 		}
 		activity.Step(ctx, loraStage, i, len(names), name)

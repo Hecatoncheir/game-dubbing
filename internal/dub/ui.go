@@ -371,6 +371,9 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case activity.Event:
 		if m.live != nil {
 			m.live.update(msg, time.Now())
+			if msg.Message == savingOnExit {
+				m.live.saving = true
+			}
 		}
 	case terminalRequest:
 		return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
@@ -418,6 +421,13 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.scan()
 	case tea.KeyMsg:
 		key := msg.String()
+		if j := m.live; j != nil && j.quit && j.ended.IsZero() {
+			switch key {
+			case "q", "Q", "й", "Й", "ctrl+c":
+				return m, m.liveKey("q")
+			}
+			return m, nil
+		}
 		if m.live == nil && m.page == reviewEditPage {
 			return m, m.editTake(msg)
 		}

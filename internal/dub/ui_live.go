@@ -36,6 +36,10 @@ type runProgress struct {
 	times                            map[string]timingSample
 	started, itemStarted, ended      time.Time
 	history                          []string
+	part                             string
+	partCount                        count
+	firstCount                       int
+	firstSample, lastSample          time.Time
 }
 
 func newRunProgress(label, stage string, games []gameEntry) *runProgress {
@@ -124,6 +128,7 @@ func (r *runProgress) update(e activity.Event, now time.Time) {
 		r.plan[key] = count{e.Done, e.Total}
 		if r.stage != e.Stage || e.Item != "" && e.Item != r.item {
 			r.action = ""
+			r.part, r.partCount = "", count{}
 		}
 		r.stage, r.item, r.itemStarted = e.Stage, e.Item, time.Time{}
 		if e.Item != "" {
@@ -131,6 +136,30 @@ func (r *runProgress) update(e activity.Event, now time.Time) {
 		}
 	}
 	r.note(e.Message)
+	if r.stage != loraStage {
+		return
+	}
+	switch {
+	case e.Stage == "" && e.Total > 0:
+		r.samplePart("Отбор", count{e.Done, e.Total}, now)
+	case strings.HasPrefix(e.Message, "Обучение LoRA"):
+		r.part, r.partCount = "", count{}
+	case strings.HasPrefix(e.Message, "Проход "):
+		var epoch count
+		if n, _ := fmt.Sscanf(e.Message, "Проход %d/%d", &epoch.done, &epoch.total); n == 2 && epoch.done > 0 && epoch.done <= epoch.total {
+			r.samplePart("Проходы", epoch, now)
+		}
+	}
+}
+
+func (r *runProgress) samplePart(label string, c count, now time.Time) {
+	if r.part != label || c.done < r.partCount.done {
+		r.firstCount, r.firstSample = c.done, now
+	}
+	if r.part != label || c != r.partCount {
+		r.lastSample = now
+	}
+	r.part, r.partCount = label, c
 }
 
 func (r *runProgress) totals(stage string) count {
@@ -181,6 +210,9 @@ type liveJob struct {
 	once           sync.Once
 	workErr        error
 	stopping, quit bool
+	stopAfter      chan struct{}
+	quitAt         time.Time
+	urgent, saving bool
 	err            error
 }
 
@@ -198,12 +230,14 @@ func (j *liveJob) tick() tea.Cmd {
 
 func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(context.Context) error) tea.Cmd {
 	ctx, cancel := context.WithCancel(models.WithDevice(m.ctx, m.device))
+	stop := make(chan struct{})
+	ctx = context.WithValue(ctx, stopAfterUnitKey{}, (<-chan struct{})(stop))
 	progress := m.resume
 	if progress == nil {
 		progress = newRunProgress(label, stage, games)
 	}
 	m.resume = nil
-	j := &liveJob{operation: stage, runProgress: progress, cancel: cancel}
+	j := &liveJob{operation: stage, runProgress: progress, cancel: cancel, stopAfter: stop}
 	m.live, m.scroll, m.notice, m.failed = j, 0, "", false
 	send := m.send
 	ctx = activity.Observe(ctx, func(e activity.Event) { send(e) })
@@ -235,8 +269,17 @@ func (m *dashboard) liveKey(key string) tea.Cmd {
 		switch key {
 		case "esc", "ctrl+c", "q", "й":
 			activity.Log(m.ctx, "Запрошена остановка из меню", "клавиша", key, "операция", j.label)
+			if (key == "q" || key == "й") && !j.stopping {
+				j.stopping, j.quit, j.quitAt = true, true, time.Now()
+				close(j.stopAfter)
+				return nil
+			}
 			j.stopping = true
 			j.quit = j.quit || key != "esc"
+			j.urgent = true
+			if j.quitAt.IsZero() {
+				j.quitAt = time.Now()
+			}
 			j.cancel()
 		}
 		return nil

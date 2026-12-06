@@ -420,7 +420,7 @@ func prepareGigaChat(ctx context.Context, startingServer bool) error {
 
 func runInstall(ctx context.Context, steps []installStep) error {
 	for i, s := range steps {
-		if err := ctx.Err(); err != nil {
+		if err := nextUnit(ctx); err != nil {
 			return err
 		}
 		activity.Step(ctx, installStage, i, len(steps), s.label)

@@ -48,6 +48,9 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	}
 	out, err := exec.CommandContext(ctx, a.binary, args...).CombinedOutput()
 	if err != nil {
+		if stopped := activity.CommandError(ctx, err); errors.Is(stopped, context.Canceled) || errors.Is(stopped, context.DeadlineExceeded) {
+			return "", context.Cause(ctx)
+		}
 		return "", fmt.Errorf("распознавание %s: %w\n%s", wav, err, out)
 	}
 	if device == models.GPU && !strings.Contains(string(out), "using CUDA") {

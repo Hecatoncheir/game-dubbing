@@ -102,3 +102,58 @@ func TestLiveCancellationWaitsForWorker(t *testing.T) {
 		t.Fatal("экран остался открыт")
 	}
 }
+
+func TestFirstQuitFinishesUnitSecondQuitInterrupts(t *testing.T) {
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("й")}
+	for _, second := range []bool{false, true} {
+		m := &dashboard{ctx: context.Background(), send: func(tea.Msg) {}, height: 12, width: 60}
+		started := make(chan context.Context, 1)
+		finish := make(chan struct{})
+		cmd := m.startLive("Обучение", "lora", nil, func(ctx context.Context) error {
+			started <- ctx
+			select {
+			case <-finish:
+				return nextUnit(ctx)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		result := make(chan tea.Msg, 1)
+		go func() { result <- cmd().(tea.BatchMsg)[1]() }()
+		ctx := <-started
+		m.Update(key)
+		if ctx.Err() != nil || !errors.Is(nextUnit(ctx), context.Canceled) || !strings.Contains(m.View(), "Q ещё раз") {
+			t.Fatal("первое нажатие должно дождаться текущей работы", m.View())
+		}
+		if second {
+			m.Update(key)
+			if ctx.Err() == nil || !strings.Contains(m.View(), "Остановка текущего процесса") {
+				t.Fatal("повторное нажатие должно отменить работу", m.View())
+			}
+		}
+		close(finish)
+		_, quit := m.Update(<-result)
+		if quit == nil {
+			t.Fatal("после завершения программа должна выйти")
+		}
+		if _, ok := quit().(tea.QuitMsg); !ok {
+			t.Fatal("ожидался выход")
+		}
+	}
+}
+
+func TestExitViewShowsCurrentCharacterProgress(t *testing.T) {
+	start := time.Unix(100, 0)
+	j := liveJob{runProgress: newRunProgress("LoRA", "lora", nil), quitAt: start}
+	j.update(activity.Event{Stage: loraStage, Item: "robert"}, start)
+	j.update(activity.Event{Message: "Отбор", Done: 10, Total: 100}, start)
+	j.update(activity.Event{Message: "Отбор", Done: 20, Total: 100}, start.Add(5*time.Second))
+	if view := j.exitView(75, 12, start.Add(5*time.Second)); !strings.Contains(view, "До конца отбора ≈ 00:40") || !strings.Contains(view, "robert") {
+		t.Fatal(view)
+	}
+	j.update(activity.Event{Message: "Проход 1/5 · ошибка 9.5"}, start.Add(time.Minute))
+	j.update(activity.Event{Message: "Проход 2/5 · ошибка 6.0"}, start.Add(70*time.Second))
+	if view := j.exitView(75, 12, start.Add(71*time.Second)); !strings.Contains(view, "2/5") || !strings.Contains(view, "Осталось ≈ 00:29") {
+		t.Fatal(view)
+	}
+}

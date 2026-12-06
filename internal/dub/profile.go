@@ -186,12 +186,23 @@ func (p *profile) validate(stage string) error {
 			}
 		}
 	}
-	prints := map[string]bool{}
+	voiceFiles := map[string]bool{}
+	for name := range p.Characters {
+		voiceFiles[path.Join(name, "state.json")] = true
+	}
 	for name, c := range p.Characters {
-		if !localPath(name) || !localPath(c.Reference) || !localPath(c.Fingerprint) || prints[c.Fingerprint] || c.Speaker < 0 || c.Speaker > 4 {
+		if !localPath(name) || !localPath(c.Reference) || !localPath(c.Fingerprint) || voiceFiles[c.Fingerprint] || c.Speaker < 0 || c.Speaker > 4 {
 			return fmt.Errorf("неверное описание голоса %s", name)
 		}
-		prints[c.Fingerprint] = true
+		voiceFiles[c.Fingerprint] = true
+	}
+	for file := range voiceFiles {
+		for dir := file; dir != "."; dir = path.Dir(dir) {
+			_, inCharacter := p.Characters[path.Dir(dir)]
+			if dir != file && voiceFiles[dir] || inCharacter && adapterFilename.MatchString(path.Base(dir)) {
+				return fmt.Errorf("путь %s пересекается с файлами голоса в characters", file)
+			}
+		}
 	}
 	ids := map[string]bool{}
 	for _, l := range p.Lines {
@@ -286,8 +297,8 @@ func (p *profile) characterDefaults() {
 		}
 	}
 	for name, c := range p.Characters {
-		if c.Fingerprint == "" {
-			c.Fingerprint = name + ".json"
+		if c.Fingerprint == "" || c.Fingerprint == name+".json" {
+			c.Fingerprint = path.Join(name, "fingerprint.json")
 			p.Characters[name] = c
 		}
 	}
