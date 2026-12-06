@@ -127,6 +127,8 @@ type profile struct {
 	engine            ttsEngine
 	cosy, cosyTrainer *models.CosyRuntime
 	qwen              *models.QwenRuntime
+	silero            *models.SileroRuntime
+	sileroSpeakers    map[string]string
 }
 
 func localPath(s string) bool {

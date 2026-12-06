@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,20 @@ func scanLibrary(ctx context.Context) tea.Msg {
 	return l
 }
 
+func (m *dashboard) switchEngine() {
+	current := ""
+	if m.page == stagesPage {
+		current = m.availableStages()[m.stage].id
+	}
+	m.engine = (m.engine + 1) % engineCount
+	if current != "" {
+		if current == "lora" && m.engine == sileroTTS {
+			current = "characters"
+		}
+		m.stage = max(0, slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == current }))
+	}
+}
+
 type gameStage struct{ id, label string }
 
 var stressAction = gameStage{"stress", "Расставить ударения"}
@@ -102,6 +117,9 @@ func (m *dashboard) availableStages() []gameStage {
 		if len(g.profile.Characters) == 0 {
 			items = nil
 		}
+	}
+	if m.engine == sileroTTS {
+		items = slices.DeleteFunc(slices.Clone(items), func(s gameStage) bool { return s.id == "lora" })
 	}
 	if g.profile.Subtitles == nil {
 		return items
@@ -563,11 +581,7 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scroll = 0
 		case "t", "T", "е", "Е":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-				if m.engine == cosyVoice {
-					m.engine = qwenTTS
-				} else {
-					m.engine = cosyVoice
-				}
+				m.switchEngine()
 				m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
 				return m, m.scan()
 			}
@@ -666,8 +680,9 @@ const cliHelp = `Русская озвучка игр
 
 По умолчанию включён гибрид: GigaChat на GPU при наличии памяти, речь на CPU.
 Перед командой можно указать --device hybrid, --device cpu или --device gpu.
-Для игр движок по умолчанию CosyVoice 3. Перед командой: --tts cosyvoice3 или --tts qwen3-tts.
-В меню T переключает движок синтеза и обучения LoRA, D переключает устройство. Клавиша ? открывает справку по управлению.
+По умолчанию CosyVoice 3 использует образец голоса персонажа и его LoRA, когда адаптер готов.
+Перед командой можно указать --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
+В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV ключ --no-intonation сохраняет исходную подачу дубля, а --whisper включает шёпот.
 Этапы команды game: status, review, subtitles, characters, lora, text, stress, adapt, render, pack, build.

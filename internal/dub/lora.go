@@ -40,7 +40,7 @@ type adapterState struct {
 }
 
 func (p *profile) needsAdapters(stage string) bool {
-	return stage == "lora" || (stage == "render" || stage == "build") && p.Progress.Pending > 0
+	return p.engine != sileroTTS && (stage == "lora" || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
 }
 
 func (p *profile) verifiedClip(c voiceClip) bool {
@@ -157,6 +157,10 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 
 func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 	p.engine = engineFrom(ctx)
+	if p.engine == sileroTTS {
+		p.corpora, p.adapters = nil, nil
+		return ctx.Err()
+	}
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {

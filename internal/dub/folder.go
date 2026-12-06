@@ -157,13 +157,15 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 
 	var accent recorder
 	defer accent.close()
+	tone := recorder{mode: conversionOnly}
+	defer tone.close()
 	var failures []error
 	for _, l := range pending {
 		if err := nextUnit(ctx); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
 		activity.Step(ctx, audioStage, done, len(lines), l.Character+" · "+l.ID)
-		s, err := p.renderFolderTake(ctx, l, &accent)
+		s, err := p.renderFolderTake(ctx, l, &accent, &tone)
 		if err = activity.CommandError(ctx, err); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", l.ID, err))
 			if ctx.Err() != nil || errors.Is(err, models.ErrDeviceUnavailable) || errors.Is(err, errRAM) {
@@ -208,7 +210,7 @@ func (p *profile) prepareFolderVoices(ctx context.Context, names []string) error
 	return nil
 }
 
-func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent *recorder) (lineState, error) {
+func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent, tone *recorder) (lineState, error) {
 	old := p.Progress.Lines[l.ID]
 	if err := p.checkOutputFolder(l.ID); err != nil {
 		return old, err
@@ -230,6 +232,7 @@ func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent *reco
 		return old, err
 	}
 	if old.AccentText != accentSignature(text) {
+		tone.close()
 		if err := accent.ensureAccents(ctx); err != nil {
 			return old, err
 		}
@@ -247,7 +250,11 @@ func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent *reco
 	// Снимаем выбор оригинала только в состоянии, которое будет записано после успешного дубля.
 	old.UseOriginal = false
 	old.AdaptSource = p.adaptationKey(l, sub, original)
-	return p.renderPreparedLine(ctx, l, old)
+	if engineFrom(ctx) == sileroTTS {
+		accent.close()
+		tone.releaseGrowingSessions(ctx)
+	}
+	return p.renderPreparedLine(ctx, l, old, tone)
 }
 
 // Вложенная ссылка в translate могла бы перенаправить запись в соседнюю папку.

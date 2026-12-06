@@ -11,7 +11,7 @@ import (
 func TestCosyInstallPublishesOnlyCompleteEnvironment(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "runtime")
 	install := func(ctx context.Context, payload string, err error) error {
-		return installCosyDir(ctx, dir, func(tmp string) error {
+		return installModelDir(ctx, dir, func(tmp string) error {
 			if e := os.WriteFile(filepath.Join(tmp, "ready"), []byte(payload), 0600); e != nil {
 				return e
 			}
@@ -49,7 +49,7 @@ func TestCosyDetectsReplacedOrMissingWeights(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := digest(path)
-	if !cosyWeightReady(path, hash) || !cosyWeightReady(path, hash) {
+	if !modelWeightReady(path, hash) || !modelWeightReady(path, hash) {
 		t.Fatal("не удалось подтвердить веса")
 	}
 	if err := os.WriteFile(path+".tmp", []byte("error"), 0600); err != nil {
@@ -58,13 +58,13 @@ func TestCosyDetectsReplacedOrMissingWeights(t *testing.T) {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		t.Fatal(err)
 	}
-	if cosyWeightReady(path, hash) {
+	if modelWeightReady(path, hash) {
 		t.Fatal("повреждённые веса отмечены как готовые")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if cosyWeightReady(path, hash) {
+	if modelWeightReady(path, hash) {
 		t.Fatal("пропавшие веса отмечены как готовые")
 	}
 }

@@ -35,6 +35,9 @@ const (
 )
 
 func needed(p *profile, stage string) needs {
+	if stage == "lora" && p.engine == sileroTTS {
+		return 0
+	}
 	if stage == "subtitles" {
 		return pakReader
 	}
@@ -270,10 +273,13 @@ func environmentStatus(ctx context.Context) (environment, error) {
 		{"Ollama · локальный сервер", chat, online, "serve"},
 		{"GigaChat · модель в Ollama", chat, hasModel, "pull"},
 	}
+	if engineFrom(ctx) == sileroTTS {
+		e = append(e, requirement{"OpenVoice V2 · перенос тембра", speech, s.Runtime && s.Encoder && s.Converter && s.Watermark, "openvoice"})
+	}
 	e = append(e, ttsRequirements(ctx)...)
 	if models.DeviceFrom(ctx) == models.GPU {
 		native := voices | timing | asr
-		if engineFrom(ctx) == qwenTTS {
+		if engineFrom(ctx) != cosyVoice {
 			native |= speech
 		}
 		info, gpuErr := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name", "--format=csv,noheader").Output()
@@ -302,6 +308,13 @@ func environmentStatus(ctx context.Context) (environment, error) {
 }
 
 func ttsRequirements(ctx context.Context) environment {
+	if engineFrom(ctx) == sileroTTS {
+		runtime, weights := models.SileroStatus(ctx)
+		return environment{
+			{"Silero TTS v5 · русский синтез " + models.DeviceFrom(ctx).Speech().String(), speech, runtime && weights, "silero"},
+			{"uv · установка библиотек Silero", speech, runtime || onPath("uv"), "uv"},
+		}
+	}
 	if engineFrom(ctx) == qwenTTS {
 		qwen, trainer := models.QwenStatus(ctx)
 		return environment{
@@ -365,13 +378,17 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, vosk, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer bool
+	var encoder, full, vosk, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
 		switch c.fix {
 		case "nvidia-driver":
 			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей D в меню")
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
+		case "silero":
+			silero = true
+		case "openvoice":
+			openvoice = true
 		case "cosy":
 			cosy = true
 		case "cosy-trainer":
@@ -409,6 +426,13 @@ func installPlan(missing environment) ([]installStep, error) {
 			return nil, fmt.Errorf("установите системные пакеты через менеджер дистрибутива и повторите проверку: %s", strings.Join(pkgs, ", "))
 		}
 		steps = append(steps, terminalCommand(append([]string{"sudo", "pacman", "-S", "--needed"}, pkgs...)...))
+	}
+	if silero {
+		steps = append(steps, installStep{"Подготовить Silero TTS v5 для озвучки", func(ctx context.Context) error { _, err := models.PrepareSilero(ctx); return err }})
+	}
+	if openvoice && !full {
+		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})
+		encoder = false
 	}
 	if cosy {
 		steps = append(steps, installStep{"Подготовить CosyVoice 3 для озвучки", func(ctx context.Context) error { _, err := models.PrepareCosy(ctx); return err }})

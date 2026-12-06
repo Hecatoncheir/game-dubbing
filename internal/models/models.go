@@ -196,6 +196,10 @@ func Speech(ctx context.Context, encoderOnly bool) (string, error) {
 	return speechBundles(ctx, bundles...)
 }
 
+func OpenVoice(ctx context.Context) (string, error) {
+	return speechBundles(ctx, runtimeFor(ctx), encoderBundle, converterBundle, watermarkBundle)
+}
+
 func Vosk(ctx context.Context) (string, error) {
 	return speechBundles(ctx, append([]bundle{runtimeFor(ctx), voskBundle}, accentBundles...)...)
 }

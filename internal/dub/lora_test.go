@@ -28,7 +28,7 @@ func TestAdapterCorpusAndFallback(t *testing.T) {
 		}
 		p.Lines = append(p.Lines, lineSpec{ID: id, Character: "hero"})
 	}
-	ctx := context.Background()
+	ctx := withEngine(context.Background(), cosyVoice)
 	if err := p.indexCorpora(ctx); err != nil {
 		t.Fatal(err)
 	}

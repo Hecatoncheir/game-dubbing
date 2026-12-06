@@ -308,11 +308,7 @@ func (p *profile) sourceText(id string) (string, error) {
 	return text, err
 }
 
-func (p *profile) renderLine(ctx context.Context, l lineSpec) (lineState, error) {
-	return p.renderPreparedLine(ctx, l, p.Progress.Lines[l.ID])
-}
-
-func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineState) (lineState, error) {
+func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineState, tone *recorder) (lineState, error) {
 	text, err := readTextFile(p.file(p.Paths.DubText, l.ID+".txt"))
 	if err != nil {
 		return lineState{}, err
@@ -326,7 +322,7 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 	}
 	output := p.file(p.Paths.Translate, l.ID+".wav")
 	var delivery deliveryMode
-	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery})
+	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery, tone: tone})
 	if err != nil {
 		return lineState{}, err
 	}
@@ -404,6 +400,9 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 }
 
 func processProfile(ctx context.Context, root, stage, steam string) (result error) {
+	if stage == "lora" && engineFrom(ctx) == sileroTTS {
+		return errors.New("Silero использует отпечатки OpenVoice V2. Выберите этап characters или движок с поддержкой LoRA")
+	}
 	activity.Log(ctx, "Операция с профилем", "профиль", root, "этап", stage, "устройство", models.DeviceFrom(ctx))
 	defer func() {
 		activity.Log(ctx, "Завершение операции", "профиль", root, "этап", stage, "ошибка", result)
@@ -538,15 +537,23 @@ type lineStep struct {
 }
 
 func (p *profile) processSpeech(ctx context.Context, stage string) error {
-	r := recorder{timingOnly: true}
+	r := recorder{mode: timingOnly}
+	if engineFrom(ctx) == sileroTTS && stage != "adapt" {
+		r.mode = conversionOnly
+	}
 	defer r.close()
 	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
+		if r.mode == conversionOnly {
+			// Понадобился Vosk для замера длительности. Далее обе модели используют общую среду ONNX.
+			r.close()
+			r.mode = fullSpeech
+		}
 		r.releaseGrowingSessions(ctx)
 		return p.adaptLine(ctx, l, &r)
 	}}
 	record := lineStep{audioStage, func(l lineSpec) (lineState, error) {
 		r.releaseGrowingSessions(ctx)
-		return p.renderLine(ctx, l)
+		return p.renderPreparedLine(ctx, l, p.Progress.Lines[l.ID], &r)
 	}}
 	if stage == "build" {
 		return p.processLines(ctx, adapt, record)

@@ -20,6 +20,14 @@ var errPronunciation = errors.New("Vosk не смог произнести те�
 
 const voskModelDir = "vosk-model-tts-ru-0.9-multi"
 
+type speechMode uint8
+
+const (
+	fullSpeech speechMode = iota
+	timingOnly
+	conversionOnly
+)
+
 type recorder struct {
 	accent                                    *ruAccent
 	encoderLimit                              uint64
@@ -28,7 +36,7 @@ type recorder struct {
 	reference                                 string
 	speaker                                   int
 	initialized                               bool
-	timingOnly                                bool
+	mode                                      speechMode
 	startErr                                  error
 	releaseCUDNN                              func()
 	frontend                                  *voskText
@@ -49,20 +57,20 @@ func (r *recorder) graphs(root string, encoderOnly bool) []speechGraph {
 	vdir := filepath.Join(root, voskModelDir)
 	odir := filepath.Join(root, "openvoice-v2")
 	var graphs []speechGraph
-	if !r.timingOnly {
+	if r.mode != timingOnly {
 		graphs = append(graphs, speechGraph{&r.encoder, filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, "tone_embedding", 16 * mib, 1})
 	}
-	if !encoderOnly {
+	if !encoderOnly && r.mode != conversionOnly {
 		graphs = append(graphs,
 			speechGraph{&r.bert, filepath.Join(vdir, "bert", "model.onnx"), []string{"input_ids", "attention_mask", "token_type_ids"}, "logits", 640 * mib, 2},
 			speechGraph{&r.vosk, filepath.Join(vdir, "model.onnx"), []string{"input", "input_lengths", "scales", "sid", "bert"}, "wav", 200 * mib, 4},
 		)
-		if !r.timingOnly {
-			graphs = append(graphs,
-				speechGraph{&r.watermark, filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, "audio_marked", 48 * mib, 2},
-				speechGraph{&r.converter, filepath.Join(odir, "tone_converter.onnx"), nil, "", 160 * mib, 5},
-			)
-		}
+	}
+	if !encoderOnly && r.mode != timingOnly {
+		graphs = append(graphs,
+			speechGraph{&r.watermark, filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, "audio_marked", 48 * mib, 2},
+			speechGraph{&r.converter, filepath.Join(odir, "tone_converter.onnx"), nil, "", 160 * mib, 5},
+		)
 	}
 	return graphs
 }
@@ -71,16 +79,19 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum u
 	activity.Action(ctx, "Загрузка моделей речи")
 	var root string
 	var err error
-	if r.timingOnly {
+	switch r.mode {
+	case conversionOnly:
+		root, err = models.OpenVoice(ctx)
+	case timingOnly:
 		root, err = models.Vosk(ctx)
-	} else {
+	default:
 		root, err = models.Speech(ctx, encoderOnly)
 	}
 	if err != nil {
 		return err
 	}
 	graphs := r.graphs(root, encoderOnly)
-	if !encoderOnly && r.frontend == nil {
+	if !encoderOnly && r.mode != conversionOnly && r.frontend == nil {
 		r.frontend, err = loadSpeechText(ctx, root)
 		if err != nil {
 			return err
@@ -329,13 +340,6 @@ func (r *recorder) record(ctx context.Context, text, path string, voice []float3
 	if err := r.ensureSpeech(ctx); err != nil {
 		return err
 	}
-	if r.target == nil {
-		var err error
-		r.target, err = r.characterVoice(ctx, r.reference)
-		if err != nil {
-			return err
-		}
-	}
 	if voice == nil {
 		var err error
 		voice, err = r.synthesize(ctx, text)
@@ -344,6 +348,20 @@ func (r *recorder) record(ctx context.Context, text, path string, voice []float3
 		}
 	} else {
 		activity.Printf(ctx, "Использую сохранённую пробу Vosk\n")
+	}
+	return r.transfer(ctx, path, voice)
+}
+
+func (r *recorder) transfer(ctx context.Context, path string, voice []float32) error {
+	if err := r.ensureSpeech(ctx); err != nil {
+		return err
+	}
+	if r.target == nil {
+		var err error
+		r.target, err = r.characterVoice(ctx, r.reference)
+		if err != nil {
+			return err
+		}
 	}
 	activity.Action(ctx, "OpenVoice V2 переносит тембр")
 	if _, err := speechBudget(ctx, 128*mib, 0, "Перенос тембра OpenVoice"); err != nil {

@@ -19,6 +19,7 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		device models.Device
 	}{
 		{nil, cosyVoice, models.Hybrid},
+		{[]string{"--tts=silero"}, sileroTTS, models.Hybrid},
 		{[]string{"--device", "cpu", "--tts=qwen3-tts"}, qwenTTS, models.CPU},
 		{[]string{"--tts", "cosyvoice3", "--device=gpu"}, cosyVoice, models.GPU},
 	} {
@@ -33,14 +34,17 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		}
 	}
 	m := dashboard{ctx: ctx, startupPrompt: true}
-	lib := library{env: environment{{"CosyVoice", speech, false, "cosy"}}}
+	lib := library{env: environment{{"CosyVoice 3", speech, false, "cosy"}}}
 	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "CosyVoice") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
-	if cmd == nil || engineFrom(m.selection()) != qwenTTS {
-		t.Fatal("движок меню не сменился")
+	for _, want := range []ttsEngine{qwenTTS, sileroTTS, cosyVoice} {
+		m.loading = false
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
+		if cmd == nil || engineFrom(m.selection()) != want {
+			t.Fatal("движок меню не сменился", want)
+		}
 	}
 }
 
@@ -90,5 +94,47 @@ func TestCosyPromptKeepsSpellingAndPunctuation(t *testing.T) {
 		if got := cosyPrompt(in); got != want {
 			t.Errorf("%q: %q, ожидалось %q", in, got, want)
 		}
+	}
+}
+
+func TestSileroStressAndVoicePreparation(t *testing.T) {
+	for in, want := range map[string]string{
+		"М+еньше вод+ы!":              "М+еньше вод+ы!",
+		"МЕньше водЫ́!":               "М+еньше вод+ы!",
+		"Куда́? РФ.":                  "Куд+а? РФ.",
+		"+Окна, прирождённый мАстер.": "+окна, прирождённый м+астер.",
+	} {
+		if got := sileroPrompt(in); got != want {
+			t.Errorf("%q: %q, ожидалось %q", in, got, want)
+		}
+	}
+	ctx := withEngine(context.Background(), sileroTTS)
+	p := profile{root: t.TempDir(), spec: spec{Lines: []lineSpec{{ID: "missing", Character: "hero"}}, Characters: map[string]character{"hero": {}}}}
+	if err := p.prepareTakeAdapters(ctx); err != nil || len(p.corpora) != 0 || p.needsAdapters("lora") {
+		t.Fatal("Silero начал подготовку LoRA", err)
+	}
+	r := recorder{mode: conversionOnly}
+	graphs := r.graphs("cache", false)
+	if len(graphs) != 3 || graphs[0].session != &r.encoder || graphs[1].session != &r.watermark || graphs[2].session != &r.converter {
+		t.Fatal("графы для переноса тембра", graphs)
+	}
+}
+
+func TestSileroMenuUsesFingerprints(t *testing.T) {
+	m := dashboard{page: stagesPage, library: library{games: []gameEntry{{profile: &profile{spec: spec{Lines: []lineSpec{{ID: "a"}}}}}}}}
+	stageIndex := func(id string) int {
+		return slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == id })
+	}
+	m.stage = stageIndex("lora")
+	if m.engine != cosyVoice || m.stage < 0 {
+		t.Fatal("этап LoRA для CosyVoice")
+	}
+	m.switchEngine()
+	if m.engine != qwenTTS || m.stage != stageIndex("lora") {
+		t.Fatal("этап LoRA для Qwen")
+	}
+	m.switchEngine()
+	if m.engine != sileroTTS || stageIndex("lora") >= 0 || m.stage != stageIndex("characters") {
+		t.Fatal("выбор подготовки голосов для Silero")
 	}
 }

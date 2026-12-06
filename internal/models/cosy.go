@@ -3,18 +3,12 @@ package models
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
-	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const cosyURL = "https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512/resolve/29e01c4e8d000f4bcd70751be16fa94bf3d85a18/"
@@ -66,29 +60,6 @@ func (c *CosyRuntime) vars() []string {
 
 const cosyImports = "from peft import inject_adapter_in_model; from cosyvoice.cli.cosyvoice import AutoModel; from cosyvoice.dataset import processor; from cosyvoice.flow import flow_matching; from cosyvoice.hifigan import generator"
 
-// Веса CPU и CUDA общие. При повторном открытии меню внутри одного запуска
-// не перечитываем несколько гигабайт, если проверенный файл остался прежним.
-var checkedCosyWeights sync.Map
-
-func cosyWeightReady(path, checksum string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	key := path + ":" + checksum
-	if previous, ok := checkedCosyWeights.Load(key); ok {
-		old := previous.(os.FileInfo)
-		if os.SameFile(info, old) && info.Size() == old.Size() && info.ModTime() == old.ModTime() {
-			return true
-		}
-	}
-	if digest(path) != checksum {
-		return false
-	}
-	checkedCosyWeights.Store(key, info)
-	return true
-}
-
 func (c *CosyRuntime) envReady(ctx context.Context) bool {
 	marker, err := os.ReadFile(filepath.Join(c.env, "ready"))
 	if err != nil || string(marker) != cosyRequirements {
@@ -110,40 +81,18 @@ func CosyStatus(ctx context.Context) (runtime, weights bool) {
 		runtime = runtime && isFile(filepath.Join(c.root, src.dir, src.entry))
 	}
 	for _, a := range cosyWeights {
-		if ctx.Err() != nil || !cosyWeightReady(filepath.Join(c.root, "weights", a.name), a.hash) {
+		if ctx.Err() != nil || !modelWeightReady(filepath.Join(c.root, "weights", a.name), a.hash) {
 			return runtime, false
 		}
 	}
 	return runtime, true
 }
 
-// Сначала полностью готовим замену. При восстановлении существующего каталога
-// атомарный обмен оставляет старую установку доступной вплоть до публикации.
-func installCosyDir(ctx context.Context, dir string, build func(string) error) error {
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".install-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	if err := build(tmp); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, dir); err == nil {
-		return nil
-	} else if !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
-		return err
-	}
-	return unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, unix.RENAME_EXCHANGE)
-}
-
 func (c *CosyRuntime) installEnv(ctx context.Context) error {
 	if c.envReady(ctx) {
 		return nil
 	}
-	return installCosyDir(ctx, c.env, func(tmp string) error {
+	return installModelDir(ctx, c.env, func(tmp string) error {
 		py := filepath.Join(tmp, "bin/python")
 		if err := modelCommand(ctx, nil, "uv", "venv", "--relocatable", "--python", "3.12", tmp); err != nil {
 			return err
@@ -171,28 +120,11 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(c.root, 0755); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(filepath.Join(c.root, "install.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockModelInstall(ctx, c.root)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
-	for {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("блокировка установки CosyVoice 3: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
 	for _, src := range cosySources {
 		dir := filepath.Join(c.root, src.dir)
 		if isFile(filepath.Join(dir, src.entry)) {
@@ -202,7 +134,7 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 		if err := prepare(ctx, c.root, bundle{src.url, []artifact{{name, "", src.sha}}}); err != nil {
 			return nil, err
 		}
-		err := installCosyDir(ctx, dir, func(tmp string) error {
+		err := installModelDir(ctx, dir, func(tmp string) error {
 			return modelCommand(ctx, nil, "tar", "-xzf", filepath.Join(c.root, name), "-C", tmp, "--strip-components=1", "--no-same-owner")
 		})
 		if err != nil {
@@ -217,7 +149,7 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !cosyWeightReady(filepath.Join(dir, a.name), a.hash) {
+		if !modelWeightReady(filepath.Join(dir, a.name), a.hash) {
 			if err := prepare(ctx, dir, bundle{cosyURL + a.name, []artifact{{a.name, "", a.hash}}}); err != nil {
 				return nil, err
 			}

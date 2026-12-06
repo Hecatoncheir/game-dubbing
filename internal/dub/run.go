@@ -15,6 +15,7 @@ import (
 )
 
 type options struct {
+	tone                                       *recorder
 	delivery                                   *deliveryMode
 	legacySpeaker                              bool
 	noIntonation, forceWhisper                 bool
@@ -92,12 +93,14 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 		switch key {
 		case "--tts":
 			switch strings.ToLower(value) {
+			case "silero":
+				ctx = withEngine(ctx, sileroTTS)
 			case "cosyvoice3":
 				ctx = withEngine(ctx, cosyVoice)
 			case "qwen3-tts":
 				ctx = withEngine(ctx, qwenTTS)
 			default:
-				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите cosyvoice3 или qwen3-tts", value)
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите silero, cosyvoice3 или qwen3-tts", value)
 			}
 		case "--device":
 			switch strings.ToLower(value) {
@@ -157,7 +160,7 @@ func Run(ctx context.Context, args []string) error {
 		return err
 	}
 	if o.legacySpeaker && ctx.Value(engineKey{}) != nil {
-		return errors.New("выберите --tts для CosyVoice или Qwen либо --speaker для Vosk")
+		return errors.New("выберите --tts для выбора движка либо --speaker для Vosk")
 	}
 	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
 	return withRAM(ctx, func(ctx context.Context) error {
@@ -172,7 +175,7 @@ func Run(ctx context.Context, args []string) error {
 					return err
 				}
 				defer os.RemoveAll(dir)
-				take.previous, err = (&profile{}).synthesize(ctx, "образец WAV", o.reference, "", "по образцу", take, dir)
+				take.previous, err = (&profile{}).synthesize(ctx, "образец WAV", o.reference, "", take, dir)
 				if err != nil {
 					return activity.CommandError(ctx, err)
 				}
