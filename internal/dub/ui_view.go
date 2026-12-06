@@ -129,7 +129,7 @@ func (m *dashboard) menuLines() []string {
 	}
 	switch {
 	case g == nil:
-		details = []string{paint(accent, "Все игры"), fmt.Sprintf("Профилей в Games/ · %d", len(m.games)), "Полная сборка обработает их по очереди."}
+		details = []string{paint(accent, "Все игры"), fmt.Sprintf("Профилей в Games/ · %d", len(m.games)), "Выбранный этап обработает игры по очереди."}
 	case g.err != nil:
 		details = []string{paint(warning, "Ошибка профиля"), clean(filepath.Join(g.root, "spec.yaml")), clean(g.err.Error())}
 	default:

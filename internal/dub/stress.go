@@ -66,6 +66,7 @@ type stressResolver func(context.Context, string, string, string, map[string]pro
 
 // Границы предложения выбираются по исходному тексту, до вставки плюсов.
 func (v *voskText) markStress(ctx context.Context, text string, resolve stressResolver) (string, error) {
+	text = acuteVowel.ReplaceAllString(text, "+$1")
 	var out strings.Builder
 	end := 0
 	for _, span := range textUnits.FindAllStringIndex(text, -1) {
@@ -74,11 +75,10 @@ func (v *voskText) markStress(ctx context.Context, text string, resolve stressRe
 		}
 		token := text[span[0]:span[1]]
 		word := strings.ToLower(token)
-		best := v.dictionary[word]
-		marked := markedStress(word, best.phones)
-		if marked == "" || strings.ContainsAny(word, "+ё") {
+		if strings.ContainsAny(word, "+ё") {
 			continue
 		}
+		var marked string
 		if variants := v.variants[word]; len(variants) > 1 {
 			before, after := text[:span[0]], text[span[1]:]
 			if i := strings.LastIndexAny(before, ".!?…;"); i >= 0 {
@@ -96,6 +96,13 @@ func (v *voskText) markStress(ctx context.Context, text string, resolve stressRe
 				return "", fmt.Errorf("RUAccent: неизвестное чтение %q для %q", choice, word)
 			}
 			marked = choice
+		} else if i, ok := v.accents[word]; ok {
+			marked = word[:i] + "+" + word[i:]
+		} else {
+			marked = markedStress(word, v.dictionary[word].phones)
+		}
+		if marked == "" {
+			continue
 		}
 		// Сохраняем исходный регистр и пунктуацию.
 		i := span[0] + strings.IndexByte(marked, '+')

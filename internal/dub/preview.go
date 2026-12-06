@@ -17,7 +17,7 @@ func (p *profile) preview(id, text, adaptation string, speaker int, original str
 		return voskPreview{}
 	}
 	path := filepath.Join(cache, "game-dubbing", "vosk", signature(root, id)+".pcm")
-	return voskPreview{path, signature("vosk-0.9/ruaccent-tiny2.1-v1", adaptation, text, speaker, original)}
+	return voskPreview{path, signature(accentVersion, adaptation, text, speaker, original)}
 }
 
 func (v voskPreview) digest(pcm []byte) []byte {

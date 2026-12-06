@@ -193,6 +193,15 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	wav := filepath.Join(tmp, "take.wav")
 	t := reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, BaseText: before, Text: text}
 	err = withRAM(ctx, func(ctx context.Context) error {
+		r, err := openAccentRecorder(ctx)
+		if err != nil {
+			return err
+		}
+		t.Text, err = r.frontend.markStress(ctx, p.spokenText(text), r.chooseStress)
+		r.close()
+		if err != nil {
+			return err
+		}
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
 			if err := p.indexCorpora(ctx, item.line.Character); err != nil {
 				return err
@@ -201,7 +210,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 				return err
 			}
 			var err error
-			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, text, wav, options{delivery: &t.Delivery, forceWhisper: forceWhisper})
+			t.Spoken, t.Speed, err = p.recordTake(ctx, item.line, t.Text, wav, options{delivery: &t.Delivery, forceWhisper: forceWhisper})
 			return err
 		})
 	})

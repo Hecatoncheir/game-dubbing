@@ -116,7 +116,7 @@ func Run(ctx context.Context, args []string) error {
 		return nil
 	}
 	switch args[0] {
-	case "ui", "doctor", "build":
+	case "ui", "doctor", "build", "stress":
 		if commandHelp(args[1:]) {
 			fmt.Print(cliHelp)
 			return nil
@@ -130,7 +130,7 @@ func Run(ctx context.Context, args []string) error {
 		case "doctor":
 			return doctor(ctx)
 		default:
-			return runAllGames(ctx, "Games")
+			return runAllGames(ctx, "Games", args[0])
 		}
 	case "game":
 		return runGame(ctx, args[1:])

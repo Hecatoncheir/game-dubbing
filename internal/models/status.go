@@ -35,5 +35,9 @@ func Inspect(ctx context.Context) (Status, error) {
 	if DeviceFrom(ctx) == GPU {
 		cpuRuntime = ready(runtimeBundle)
 	}
-	return Status{AccentRuntime: cpuRuntime, AccentDictionary: voskReady || ready(accentDictionary), Runtime: runtimeReady, Vosk: voskReady, RUAccent: ready(accentBundles[0]) && ready(accentBundles[1]), Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
+	accentReady := true
+	for _, b := range accentBundles {
+		accentReady = accentReady && ready(b)
+	}
+	return Status{AccentRuntime: cpuRuntime, AccentDictionary: voskReady || ready(accentDictionary), Runtime: runtimeReady, Vosk: voskReady, RUAccent: accentReady, Encoder: ready(encoderBundle), Converter: ready(converterBundle), Watermark: ready(watermarkBundle), WhisperModel: ready(whisperModel), WhisperCLI: cli}, ctx.Err()
 }

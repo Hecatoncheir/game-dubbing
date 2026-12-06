@@ -2,34 +2,43 @@ package dub
 
 import (
 	"context"
-	"path/filepath"
 
 	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-func accentSignature(text string) string { return signature("vosk-0.9/ruaccent-tiny2.1-v1", text) }
+const accentVersion = "vosk-0.9/ruaccent-tiny2.1-lexicon-v2"
 
-// Разметка готовых файлов требует словаря и классификатора, без голосовых графов.
+func accentSignature(text string) string { return signature(accentVersion, text) }
+
+// Разметке нужны только словари и классификатор омографов.
+func openAccentRecorder(ctx context.Context) (*recorder, error) {
+	ctx = models.WithDevice(ctx, models.CPU)
+	root, err := models.Accent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var r recorder
+	r.frontend, err = loadSpeechText(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	ort.SetSharedLibraryPath(models.RuntimePath(ctx, root))
+	if err = ort.InitializeEnvironment(); err != nil {
+		return nil, err
+	}
+	r.initialized = true
+	return &r, nil
+}
+
 func (p *profile) markPrepared(ctx context.Context) error {
 	if p.lineCount(accentStage) == p.Progress.Adapted {
 		return nil
 	}
-	ctx = models.WithDevice(ctx, models.CPU)
-	root, err := models.Accent(ctx)
+	r, err := openAccentRecorder(ctx)
 	if err != nil {
 		return err
 	}
-	var r recorder
-	r.frontend, err = loadVoskText(filepath.Join(root, voskModelDir))
-	if err != nil {
-		return err
-	}
-	ort.SetSharedLibraryPath(models.RuntimePath(ctx, root))
-	if err = ort.InitializeEnvironment(); err != nil {
-		return err
-	}
-	r.initialized = true
 	defer r.close()
 	return p.processLines(ctx, lineStep{accentStage, func(line lineSpec) (lineState, error) {
 		path := p.file(p.Paths.DubText, line.ID+".txt")

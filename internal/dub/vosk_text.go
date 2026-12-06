@@ -19,6 +19,7 @@ type pronunciation struct {
 }
 
 type voskText struct {
+	accents    map[string]uint8
 	ids        map[string]int64
 	vocab      map[string]int64
 	dictionary map[string]pronunciation

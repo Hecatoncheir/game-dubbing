@@ -20,11 +20,11 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func runAllGames(ctx context.Context, dir string) error {
-	return withRAM(ctx, func(ctx context.Context) error { return processGames(ctx, dir) })
+func runAllGames(ctx context.Context, dir, stage string) error {
+	return withRAM(ctx, func(ctx context.Context) error { return processGames(ctx, dir, stage) })
 }
 
-func processGames(ctx context.Context, dir string) error {
+func processGames(ctx context.Context, dir, stage string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -39,7 +39,7 @@ func processGames(ctx context.Context, dir string) error {
 			continue
 		}
 		root := filepath.Join(dir, entry.Name())
-		p, err := readProfile(root, "build")
+		p, err := readProfile(root, stage)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
 			continue
@@ -59,7 +59,7 @@ func processGames(ctx context.Context, dir string) error {
 		if err := nextUnit(ctx); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := processProfile(ctx, root, "build", ""); err != nil {
+		if err := processProfile(ctx, root, stage, ""); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", root, err))
 			if errors.Is(err, errVRAM) || errors.Is(err, errRAM) {
 				break
@@ -346,7 +346,8 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 		return "", 0, err
 	}
 	defer os.RemoveAll(dir)
-	o.text = withoutStress(p.spokenText(text))
+	o.text = p.spokenText(text)
+	prompt := qwenPrompt(o.text)
 	o.reference = p.file(p.Paths.Original, l.ID+".wav")
 	o.output = output
 	o.english, err = p.sourceText(l.ID)
@@ -373,14 +374,14 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 	if err != nil {
 		return "", 0, err
 	}
-	frames := min(1800, max(96, int(duration*25)+64, len([]rune(o.text))*4))
+	frames := min(1800, max(96, int(duration*25)+64, len([]rune(prompt))*4))
 	activity.Printf(ctx, "Qwen3-TTS · %s · %s\n", l.Character, mode)
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
 	o.previous, err = qwenTake(ctx, dir, frames, func(path string, seed int) error {
 		if _, err := speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
 			return err
 		}
-		return p.qwen.Synthesize(ctx, reference, o.text, adapter, path, frames, seed)
+		return p.qwen.Synthesize(ctx, reference, prompt, adapter, path, frames, seed)
 	})
 	if err != nil {
 		return "", 0, err

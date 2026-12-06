@@ -52,6 +52,10 @@ func newRunProgress(label, stage string, games []gameEntry) *runProgress {
 		root := filepath.Clean(g.root)
 		r.names[root] = g.name
 		put := func(stage string, done, total int) { r.plan[workKey{root, stage}] = count{done, total} }
+		if stage == "stress" {
+			put(accentStage, p.lineCount(accentStage), p.Progress.Adapted)
+			continue
+		}
 		if p.needsAdapters(stage) {
 			put(loraStage, len(p.adapters), len(p.Characters))
 		}

@@ -70,13 +70,19 @@ func scanLibrary(ctx context.Context) tea.Msg {
 
 type gameStage struct{ id, label string }
 
+var stressAction = gameStage{"stress", "Расставить ударения"}
+
 var stages = []gameStage{
 	{"build", "Полная сборка"}, {"characters", "Подготовить голоса"}, {"lora", "Подготовить LoRA персонажей"}, {"text", "Подготовить переводы"}, {"adapt", "Подготовить текст для дубляжа"}, {"render", "Озвучить реплики"}, {"pack", "Собрать архив"}, {"review", reviewLabel},
+	stressAction,
 }
 
 func (m *dashboard) availableStages() []gameStage {
 	g := m.current()
-	if g == nil || g.profile == nil {
+	if g == nil {
+		return []gameStage{stages[0], stressAction}
+	}
+	if g.profile == nil {
 		return stages[:1]
 	}
 	if g.profile.treeOnly() {
@@ -194,7 +200,7 @@ func (m *dashboard) requirements(stage string) needs {
 	var n needs
 	for _, g := range m.games {
 		if g.profile != nil {
-			n |= needed(g.profile, "build")
+			n |= needed(g.profile, stage)
 		}
 	}
 	if n&pakReader != 0 {
@@ -238,7 +244,7 @@ func (m *dashboard) start() tea.Cmd {
 		return nil
 	}
 	games := m.games
-	label := "Полная сборка всех игр"
+	label := "Все игры · " + s.label
 	if g := m.current(); g != nil {
 		games = []gameEntry{*g}
 		label = g.name + " · " + s.label
@@ -260,7 +266,7 @@ func (m *dashboard) start() tea.Cmd {
 		root := g.root
 		return m.startLive(label, s.id, games, func(ctx context.Context) error { return processGame(ctx, root, s.id, "") })
 	}
-	return m.startLive(label, s.id, games, func(ctx context.Context) error { return runAllGames(ctx, "Games") })
+	return m.startLive(label, s.id, games, func(ctx context.Context) error { return runAllGames(ctx, "Games", s.id) })
 }
 
 func (m *dashboard) open() tea.Cmd {
@@ -589,6 +595,7 @@ const cliHelp = `Русская озвучка игр
   go run main.go                            Открыть меню игр и проверить окружение
   go run main.go doctor                     Проверить программы, модели и сервер Ollama
   go run main.go build                      Собрать все игры без меню
+  go run main.go stress                     Расставить ударения в подготовленных текстах всех игр
   go run main.go game Games/Dispatch        Собрать одну игру
   go run main.go game Games/Dispatch --stage status
                                             Показать готовность профиля

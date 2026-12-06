@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
@@ -64,9 +67,29 @@ func openRUAccent() (*ruAccent, error) {
 }
 
 var accentTokens = regexp.MustCompile(`[\p{L}\p{M}\p{N}]+|[^\s\p{Z}\p{C}]`)
-var stressSign = regexp.MustCompile(`\+([аеёиоуыэюяАЕЁИОУЫЭЮЯ])`)
+
+const russianVowels = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
+
+var stressSign = regexp.MustCompile(`\+([` + russianVowels + `])`)
+var acuteVowel = regexp.MustCompile(`([` + russianVowels + `])\x{301}`)
+var qwenMarkedWord = regexp.MustCompile(`[А-Яа-яЁё]*\+[` + russianVowels + `][А-Яа-яЁё]*`)
 
 func withoutStress(s string) string { return stressSign.ReplaceAllString(s, "$1") }
+
+// Qwen может прочесть надстрочный знак как дополнительный слог. В подсказке
+// используем регистр гласной, а в файле и журнале оставляем обычную разметку.
+func qwenPrompt(text string) string {
+	text = strings.TrimRightFunc(text, unicode.IsSpace)
+	if len(text) > 1 && strings.HasSuffix(text, ".") && !strings.HasSuffix(text, "..") {
+		text = strings.TrimSuffix(text, ".")
+	}
+	text = acuteVowel.ReplaceAllString(text, "+$1")
+	return qwenMarkedWord.ReplaceAllStringFunc(text, func(word string) string {
+		before, after, _ := strings.Cut(strings.ToLower(word), "+")
+		r, n := utf8.DecodeRuneInString(after)
+		return before + string(unicode.ToUpper(r)) + after[n:]
+	})
+}
 
 func (a *ruAccent) tokenize(s string) []int64 {
 	var ids []int64

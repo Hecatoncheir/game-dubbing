@@ -81,7 +81,7 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum u
 	}
 	graphs := r.graphs(root, encoderOnly)
 	if !encoderOnly && r.frontend == nil {
-		r.frontend, err = loadVoskText(filepath.Join(root, voskModelDir))
+		r.frontend, err = loadSpeechText(ctx, root)
 		if err != nil {
 			return err
 		}

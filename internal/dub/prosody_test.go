@@ -2,12 +2,76 @@ package dub
 
 import (
 	"archive/zip"
+	"compress/gzip"
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestQwenTextPreservesStress(t *testing.T) {
+	var p profile
+	p.Pronunciations = map[string]string{"NPC": "энпис+и"}
+	text := "Дверной зам+ок и з+амок. Гонд+он! +Оба, всё, уже́, NPC, C++ и 2+3."
+	want := "Дверной замОк и зАмок. гондОн! Оба, всё, ужЕ, энписИ, C++ и 2+3"
+	if got := qwenPrompt(p.spokenText(text)); got != want {
+		t.Fatalf("Qwen получит %q, ожидалось %q", got, want)
+	}
+}
+
+func TestQwenPromptFinalPeriod(t *testing.T) {
+	for text, want := range map[string]string{
+		"Гонд+Он.": "гондОн", "Гонд+он": "гондОн",
+		"Постой. Это я.  ": "Постой. Это я", "«Да».": "«Да»",
+		"Это 2.5.": "Это 2.5", "Что?": "Что?", "Да!": "Да!", "Да?!": "Да?!",
+		"Ну...": "Ну...", "Ну…": "Ну…", "Да!..": "Да!..", "Что?..": "Что?..",
+		"Привет, мир; пока: всё.": "Привет, мир; пока: всё", ".": ".",
+	} {
+		if got := qwenPrompt(text); got != want {
+			t.Errorf("для %q Qwen получила %q, ожидалось %q", text, got, want)
+		}
+	}
+}
+
+func TestRUAccentDictionaries(t *testing.T) {
+	dir := t.TempDir()
+	for file, data := range map[string]string{
+		"accents.json.gz":   `{"гондон":"гонд+он","замок":"з+амок","день":"д+ень","слово":"друг+ое"}`,
+		"omographs.json.gz": `{"замок":["з+амок","зам+ок"]}`,
+	} {
+		f, err := os.Create(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := gzip.NewWriter(f)
+		if _, err := z.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := &voskText{dictionary: map[string]pronunciation{"гондон": {1, "g o1 n d o0 n"}}, variants: make(map[string]map[string]pronunciation)}
+	if err := v.loadAccentDictionaries(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(_ context.Context, _, word, _ string, options map[string]pronunciation) (string, error) {
+		if word != "замок" || len(options) != 2 {
+			t.Fatal(word, options)
+		}
+		return "зам+ок", nil
+	}
+	text := "Гондон. Г+ондон. Го́ндон. Замок, день, слово."
+	got, err := v.markStress(context.Background(), text, resolve)
+	if err != nil || got != "Гонд+он. Г+ондон. Г+ондон. Зам+ок, день, слово." {
+		t.Fatal(got, err)
+	}
+}
 
 func TestStressByOccurrence(t *testing.T) {
 	v := testReadingFrontend()

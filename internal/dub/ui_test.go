@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,18 @@ func TestRequirementsForStage(t *testing.T) {
 		if got := needed(p, tc.stage); got != tc.want {
 			t.Errorf("%s/%s: %v, ожидалось %v", tc.stage, tc.state, got, tc.want)
 		}
+	}
+}
+
+func TestStressForAllGames(t *testing.T) {
+	p := &profile{spec: spec{Lines: []lineSpec{{ID: "one"}}, Progress: progress{Adapted: 1, Lines: map[string]lineState{"one": {Adapted: true}}}}}
+	m := dashboard{game: 2, library: library{games: []gameEntry{{root: "A", profile: p}, {root: "B", profile: p}}}}
+	if !slices.Contains(m.availableStages(), stressAction) || m.requirements("stress") != accents {
+		t.Fatal("разметка должна быть доступна для всех игр с зависимостями этапа ударений")
+	}
+	r := newRunProgress(stressAction.label, stressAction.id, m.games)
+	if len(r.plan) != 2 || r.plan[workKey{"A", accentStage}] != (count{0, 1}) || r.plan[workKey{"B", accentStage}] != (count{0, 1}) {
+		t.Fatal(r.plan)
 	}
 }
 
