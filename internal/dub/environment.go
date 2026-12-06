@@ -253,11 +253,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	}
 	ffmpegReady := ffmpegErr == nil
 	conf := string(cfg)
-	qwen, trainer := models.QwenStatus(ctx)
 	e := environment{
-		{"Qwen3-TTS 0.6B Base и llama-tts", speech, qwen, "qwen"},
-		{"Обучение LoRA · PyTorch", training, trainer, "trainer"},
-		{"uv · установка средств обучения", training, trainer || onPath("uv"), "uv"},
 		{"Linux x86-64", voices | speech | timing | accents | training, platform, "platform"},
 		{"FFmpeg", voices | speech | asr | vorbis | training, ffmpegReady, "ffmpeg"},
 		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
@@ -274,11 +270,15 @@ func environmentStatus(ctx context.Context) (environment, error) {
 		{"Ollama · локальный сервер", chat, online, "serve"},
 		{"GigaChat · модель в Ollama", chat, hasModel, "pull"},
 	}
+	e = append(e, ttsRequirements(ctx)...)
 	if models.DeviceFrom(ctx) == models.GPU {
-		native := voices | speech | timing | asr
+		native := voices | timing | asr
+		if engineFrom(ctx) == qwenTTS {
+			native |= speech
+		}
 		info, gpuErr := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name", "--format=csv,noheader").Output()
 		e = append(e,
-			requirement{"GPU NVIDIA · драйвер", native | training, gpuErr == nil && len(strings.TrimSpace(string(info))) > 0, "nvidia-driver"},
+			requirement{"GPU NVIDIA · драйвер", native | speech | training, gpuErr == nil && len(strings.TrimSpace(string(info))) > 0, "nvidia-driver"},
 			requirement{"Библиотеки CUDA 13", native, models.CUDAInstalled(), "cuda"},
 		)
 		if !s.WhisperCLI {
@@ -301,6 +301,50 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	return e, ctx.Err()
 }
 
+func ttsRequirements(ctx context.Context) environment {
+	if engineFrom(ctx) == qwenTTS {
+		qwen, trainer := models.QwenStatus(ctx)
+		return environment{
+			{"Qwen3-TTS 0.6B Base и llama-tts", speech, qwen, "qwen"},
+			{"Обучение LoRA Qwen · PyTorch", training, trainer, "trainer"},
+			{"uv · установка средств обучения", training, trainer || onPath("uv"), "uv"},
+		}
+	}
+	runtime, weights := models.CosyStatus(ctx)
+	trainCtx := ctx
+	if models.TrainingGPU(ctx) {
+		trainCtx = models.WithDevice(ctx, models.GPU)
+	}
+	same := models.DeviceFrom(trainCtx).Speech() == models.DeviceFrom(ctx).Speech()
+	trainer := runtime
+	if !same {
+		trainer, _ = models.CosyStatus(trainCtx)
+	}
+	e := environment{}
+	speechUses := speech
+	name := "CosyVoice 3 · веса и синтез " + models.DeviceFrom(ctx).Speech().String()
+	if same {
+		speechUses |= training
+		name += " и LoRA"
+	} else {
+		e = append(e, requirement{"CosyVoice 3 · веса и обучение LoRA " + models.DeviceFrom(trainCtx).Speech().String(), training, weights && trainer, "cosy-trainer"})
+	}
+	e = append(e, requirement{name, speechUses, weights && runtime, "cosy"})
+	var install needs
+	if !runtime {
+		install |= speech
+	}
+	if !trainer {
+		install |= training
+	}
+	if install != 0 {
+		e = append(e, requirement{"uv · установка Python и библиотек CosyVoice", install, onPath("uv"), "uv"},
+			requirement{"Компилятор C++ для библиотек CosyVoice", install, onPath("c++"), "gcc"},
+			requirement{"tar · распаковка CosyVoice", install, onPath("tar"), "tar"})
+	}
+	return e
+}
+
 type installStep struct {
 	label string
 	run   func(context.Context) error
@@ -321,13 +365,17 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var encoder, full, vosk, accent, whisper, server, giga, repak, qwen, trainer bool
+	var encoder, full, vosk, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer bool
 	for _, c := range missing {
 		switch c.fix {
 		case "nvidia-driver":
 			return nil, fmt.Errorf("озвучка на GPU требует работающего драйвера NVIDIA. Проверьте nvidia-smi или выберите CPU клавишей D в меню")
 		case "platform":
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
+		case "cosy":
+			cosy = true
+		case "cosy-trainer":
+			cosyTrainer = true
 		case "qwen":
 			qwen = true
 		case "trainer":
@@ -361,6 +409,18 @@ func installPlan(missing environment) ([]installStep, error) {
 			return nil, fmt.Errorf("установите системные пакеты через менеджер дистрибутива и повторите проверку: %s", strings.Join(pkgs, ", "))
 		}
 		steps = append(steps, terminalCommand(append([]string{"sudo", "pacman", "-S", "--needed"}, pkgs...)...))
+	}
+	if cosy {
+		steps = append(steps, installStep{"Подготовить CosyVoice 3 для озвучки", func(ctx context.Context) error { _, err := models.PrepareCosy(ctx); return err }})
+	}
+	if cosyTrainer {
+		steps = append(steps, installStep{"Подготовить обучение LoRA CosyVoice 3", func(ctx context.Context) error {
+			if models.TrainingGPU(ctx) {
+				ctx = models.WithDevice(ctx, models.GPU)
+			}
+			_, err := models.PrepareCosy(ctx)
+			return err
+		}})
 	}
 	if qwen {
 		steps = append(steps, installStep{"Подготовить Qwen3-TTS и llama-tts", func(ctx context.Context) error { _, err := models.PrepareQwen(ctx); return err }})

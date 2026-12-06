@@ -203,10 +203,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 			return err
 		}
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
-			if err := p.indexCorpora(ctx, item.line.Character); err != nil {
-				return err
-			}
-			if err := p.prepareAdapters(ctx); err != nil {
+			if err := p.prepareTakeAdapters(ctx, item.line.Character); err != nil {
 				return err
 			}
 			var err error

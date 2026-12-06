@@ -42,7 +42,7 @@ func (p *profile) migrateCharacterFiles() error {
 		if err != nil {
 			return err
 		}
-		dir := p.adapterDir(name)
+		dir := p.file(p.Paths.Characters, name)
 		for _, entry := range entries {
 			if adapterFilename.MatchString(entry.Name()) {
 				if err := moveCharacterFile(filepath.Join(old, entry.Name()), filepath.Join(dir, entry.Name())); err != nil {

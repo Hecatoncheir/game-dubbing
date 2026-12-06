@@ -134,7 +134,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 		}
 		if key, ok := completed[l.ID]; ok {
 			s := p.inspectLine(l, p.Progress.Lines[l.ID])
-			if s.State == "ready" && !s.UseOriginal && key == signature(s.Input, s.Audio) {
+			if s.State == "ready" && !s.UseOriginal && key == folderTakeKey(ctx, s) {
 				continue
 			}
 			delete(completed, l.ID)
@@ -151,10 +151,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 	if err := p.prepareFolderVoices(ctx, names); err != nil {
 		return err
 	}
-	if err := p.indexCorpora(ctx, names...); err != nil {
-		return err
-	}
-	if err := p.prepareAdapters(ctx); err != nil {
+	if err := p.prepareTakeAdapters(ctx, names...); err != nil {
 		return err
 	}
 
@@ -175,7 +172,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 			activity.Action(ctx, l.ID+" · "+err.Error())
 			continue
 		}
-		completed[l.ID] = signature(s.Input, s.Audio)
+		completed[l.ID] = folderTakeKey(ctx, s)
 		p.Progress.Lines[l.ID] = s
 		p.Progress.Archive = "pending"
 		p.summarize()
@@ -270,4 +267,11 @@ func (p *profile) checkOutputFolder(id string) error {
 		}
 	}
 	return nil
+}
+
+func folderTakeKey(ctx context.Context, s lineState) string {
+	if engineFrom(ctx) == qwenTTS {
+		return signature(s.Input, s.Audio)
+	}
+	return signature(engineFrom(ctx).String(), s.Input, s.Audio)
 }

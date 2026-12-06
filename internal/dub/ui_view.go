@@ -245,9 +245,9 @@ func (m *dashboard) View() string {
 			status = fmt.Sprintf("  ·  нужно подготовить: %d", n)
 		}
 	}
-	device := m.device.String()
+	device := m.engine.String() + " · " + m.device.String()
 	if m.live == nil && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-		device += " (D сменить)"
+		device = m.engine.String() + " (T) · " + m.device.String() + " (D)"
 	}
 	rows := []string{line(paint(accent, "Русская озвучка") + " · " + device + paint(muted, status)), rule}
 	body := m.pageLines()

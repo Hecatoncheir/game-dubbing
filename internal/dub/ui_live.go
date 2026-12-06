@@ -236,7 +236,7 @@ func (j *liveJob) tick() tea.Cmd {
 }
 
 func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(context.Context) error) tea.Cmd {
-	ctx, cancel := context.WithCancel(models.WithDevice(m.ctx, m.device))
+	ctx, cancel := context.WithCancel(m.selection())
 	stop := make(chan struct{})
 	ctx = context.WithValue(ctx, stopAfterUnitKey{}, (<-chan struct{})(stop))
 	progress := m.resume
@@ -262,7 +262,7 @@ func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(
 	}
 	return tea.Batch(j.tick(), func() tea.Msg {
 		j.once.Do(func() {
-			activity.Log(ctx, "Выбрана операция", "операция", label, "устройство", models.DeviceFrom(ctx))
+			activity.Log(ctx, "Выбрана операция", "операция", label, "движок", engineFrom(ctx), "устройство", models.DeviceFrom(ctx))
 			j.workErr = work(ctx)
 			activity.Log(ctx, "Операция в меню завершена", "операция", label, "ошибка", j.workErr)
 		})

@@ -125,8 +125,12 @@ const (
 )
 
 type dashboard struct {
-	ctx    context.Context
-	device models.Device
+	ctx            context.Context
+	device         models.Device
+	engine         ttsEngine
+	startupPrompt  bool
+	installScope   needs
+	pendingPreview func() tea.Cmd
 	library
 	page, back          screen
 	game, stage, scroll int
@@ -158,7 +162,7 @@ func runUI(ctx context.Context) error {
 		return fmt.Errorf("для меню нужен интерактивный терминал. Используйте doctor для проверки или build для сборки всех игр")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	m := &dashboard{ctx: ctx, device: models.DeviceFrom(ctx), loading: true}
+	m := &dashboard{ctx: ctx, device: models.DeviceFrom(ctx), engine: engineFrom(ctx), startupPrompt: true, loading: true}
 	defer func() {
 		cancel()
 		// Дожидаемся завершения запущенного nvidia-smi перед выходом из меню.
@@ -185,7 +189,7 @@ func runUI(ctx context.Context) error {
 func (m *dashboard) Init() tea.Cmd { return tea.Batch(m.scan(), m.measureResources()) }
 func (m *dashboard) scan() tea.Cmd {
 	m.loading = true
-	ctx := models.WithDevice(m.ctx, m.device)
+	ctx := m.selection()
 	return func() tea.Msg { return scanLibrary(ctx) }
 }
 
@@ -228,6 +232,8 @@ func (m *dashboard) problem(err error) {
 
 func (m *dashboard) offer(missing environment) {
 	m.resume = nil
+	m.pendingPreview = nil
+	m.installScope = 0
 	steps, err := installPlan(missing)
 	if err != nil {
 		m.problem(err)
@@ -309,7 +315,11 @@ func (m *dashboard) open() tea.Cmd {
 	case installPage:
 		steps := m.steps
 		m.page = m.back
-		m.recheckNeeds = everything
+		m.recheckNeeds = m.installScope
+		if m.recheckNeeds == 0 {
+			m.recheckNeeds = everything
+		}
+		m.installScope = 0
 		if m.page == stagesPage {
 			m.recheckNeeds = m.requirements(m.availableStages()[m.stage].id)
 		} else if m.page == folderPage {
@@ -358,6 +368,20 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 		m.problem(msg.err)
 		return nil
 	}
+	if m.startupPrompt {
+		m.startupPrompt = false
+		scope := speech
+		for _, g := range m.games {
+			if g.profile != nil && g.err == nil {
+				scope |= needed(g.profile, "build")
+			}
+		}
+		if missing := m.env.missing(scope); len(missing) > 0 {
+			m.offer(missing)
+			m.installScope = scope
+			return nil
+		}
+	}
 	if scope := m.recheckNeeds; scope != 0 {
 		m.recheckNeeds = 0
 		if pending := m.env.missing(scope); len(pending) > 0 {
@@ -366,6 +390,9 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 				names = append(names, c.name)
 			}
 			m.problem(fmt.Errorf("требуют подготовки: %s", strings.Join(names, ", ")))
+		} else if resume := m.pendingPreview; resume != nil && m.page == reviewLinePage {
+			m.pendingPreview = nil
+			return resume()
 		} else if m.page == folderPage {
 			return m.startFolder()
 		} else if m.page == stagesPage {
@@ -528,11 +555,22 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.page == folderPage {
 				m.parentFolder()
 			} else if m.page == installPage {
+				m.pendingPreview = nil
 				m.page = m.back
 			} else {
 				m.page = gamesPage
 			}
 			m.scroll = 0
+		case "t", "T", "е", "Е":
+			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+				if m.engine == cosyVoice {
+					m.engine = qwenTTS
+				} else {
+					m.engine = cosyVoice
+				}
+				m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
+				return m, m.scan()
+			}
 		case "d", "D", "в", "В":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
 				switch m.device {
@@ -580,7 +618,7 @@ func doctor(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Готовность окружения · %s\n", models.DeviceFrom(ctx))
+	fmt.Printf("Готовность окружения · %s · %s\n", engineFrom(ctx), models.DeviceFrom(ctx))
 	printEnvironment(os.Stdout, env)
 	if path := activity.JournalPath(ctx); path != "" {
 		fmt.Println("Журнал:", path)
@@ -628,7 +666,8 @@ const cliHelp = `Русская озвучка игр
 
 По умолчанию включён гибрид: GigaChat на GPU при наличии памяти, речь на CPU.
 Перед командой можно указать --device hybrid, --device cpu или --device gpu.
-В меню D переключает устройство. Клавиша ? открывает справку по управлению.
+Для игр движок по умолчанию CosyVoice 3. Перед командой: --tts cosyvoice3 или --tts qwen3-tts.
+В меню T переключает движок синтеза и обучения LoRA, D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV ключ --no-intonation сохраняет исходную подачу дубля, а --whisper включает шёпот.
 Этапы команды game: status, review, subtitles, characters, lora, text, stress, adapt, render, pack, build.

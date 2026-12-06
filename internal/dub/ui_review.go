@@ -163,8 +163,7 @@ func (m *dashboard) reviewKey(key string) tea.Cmd {
 		}
 	case "W", "Ц":
 		if item.delivery == unclearSpeech {
-			root, text := v.p.root, v.prepared
-			return m.startLive("Запись пробы шёпотом", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, true) })
+			return m.startPreview(item, v.prepared, true)
 		}
 	case "K", "Л":
 		return m.confirmTake(item, "")
@@ -248,9 +247,25 @@ func (m *dashboard) editTake(msg tea.KeyMsg) tea.Cmd {
 			m.notice, m.failed = "Введите текст реплики.", true
 			return nil
 		}
-		root, item := v.p.root, v.rows[v.index]
 		m.page = reviewLinePage
-		return m.startLive("Запись пробного дубля", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, false) })
+		return m.startPreview(v.rows[v.index], text, false)
 	}
 	return nil
+}
+
+func (m *dashboard) startPreview(item reviewItem, text string, whisper bool) tea.Cmd {
+	root := m.review.p.root
+	run := func() tea.Cmd {
+		return m.startLive("Запись пробного дубля", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, whisper) })
+	}
+	scope := speech | accents | m.review.p.adapterNeeds(item.line.Character)
+	if missing := m.env.missing(scope); len(missing) > 0 {
+		m.offer(missing)
+		if m.page == installPage {
+			m.installScope = scope
+			m.pendingPreview = run
+		}
+		return nil
+	}
+	return run()
 }

@@ -24,13 +24,13 @@ const sourceArchive = "qwen-source-022e286.tar.gz"
 const sourceSHA = "c7129dc1399dac840ccd99ef62ebef82849378b9a5486f553b1264e59e1012e1"
 const sourceURL = "https://codeload.github.com/QwenLM/Qwen3-TTS/tar.gz/022e286b98fbec7e1e916cb940cdf532cd9f488e"
 
-type qwenAsset struct{ name, hash string }
+type modelAsset struct{ name, hash string }
 
-var ggufAssets = []qwenAsset{
+var ggufAssets = []modelAsset{
 	{"Qwen3-TTS-12Hz-0.6B-Base.bf16.gguf", "e4833fb7d3fd58780950d828de59e2b59085536b7d409bb892f0483bb03f981d"},
 	{"mmproj-Qwen3-TTS-12Hz-0.6B-Base.bf16.gguf", "4f6ae135c484693bfabd7270b55be751ddf5b65e438f285f74822419b9520a71"},
 }
-var trainingAssets = []qwenAsset{
+var trainingAssets = []modelAsset{
 	{"config.json", "2e714c787c8edb98b05432685cddb634add2de4d4e645f653d68251ef72ba011"},
 	{"generation_config.json", "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"},
 	{"merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"},
@@ -52,7 +52,7 @@ func qwenDir() (string, error) {
 	return filepath.Join(root, qwenRoot), err
 }
 
-func qwenFiles(ctx context.Context, dir, url string, files []qwenAsset) error {
+func qwenFiles(ctx context.Context, dir, url string, files []modelAsset) error {
 	for _, f := range files {
 		if err := prepare(ctx, dir, bundle{url + f.name, []artifact{{f.name, "", f.hash}}}); err != nil {
 			return err
@@ -69,7 +69,7 @@ func qwenArchive(ctx context.Context, dir, url, name, sha string) error {
 	if err := prepare(ctx, root, bundle{url, []artifact{{name, "", sha}}}); err != nil {
 		return err
 	}
-	return qwenCommand(ctx, nil, "tar", "-xzf", filepath.Join(root, name), "-C", dir, "--strip-components=1", "--no-same-owner")
+	return modelCommand(ctx, nil, "tar", "-xzf", filepath.Join(root, name), "-C", dir, "--strip-components=1", "--no-same-owner")
 }
 
 // Готовый каталог появляется только после полной установки. При параллельной
@@ -107,11 +107,11 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
-func qwenCommand(ctx context.Context, env []string, name string, args ...string) error {
-	return runQwenCommand(ctx, activity.Stderr(ctx), env, name, args...)
+func modelCommand(ctx context.Context, env []string, name string, args ...string) error {
+	return runModelCommand(ctx, activity.Stderr(ctx), env, name, args...)
 }
 
-func runQwenCommand(ctx context.Context, output io.Writer, env []string, name string, args ...string) error {
+func runModelCommand(ctx context.Context, output io.Writer, env []string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = output
@@ -174,10 +174,10 @@ func (q *QwenRuntime) Synthesize(ctx context.Context, ref, text, adapter, out st
 	if prev := os.Getenv("LD_LIBRARY_PATH"); prev != "" {
 		libs += ":" + prev
 	}
-	return qwenCommand(ctx, []string{"LD_LIBRARY_PATH=" + libs}, q.binary, args...)
+	return modelCommand(ctx, []string{"LD_LIBRARY_PATH=" + libs}, q.binary, args...)
 }
 
-func QwenTrainGPU(ctx context.Context) bool {
+func TrainingGPU(ctx context.Context) bool {
 	switch DeviceFrom(ctx) {
 	case GPU:
 		return true
@@ -192,7 +192,7 @@ func QwenTrainGPU(ctx context.Context) bool {
 
 func trainingEnv(ctx context.Context, root string) string {
 	name := "train-v1-cpu"
-	if QwenTrainGPU(ctx) {
+	if TrainingGPU(ctx) {
 		name = "train-v1-cu128"
 	}
 	return filepath.Join(root, name)
@@ -204,7 +204,7 @@ func QwenStatus(ctx context.Context) (synth, train bool) {
 	if err != nil {
 		return false, false
 	}
-	ready := func(dir string, files []qwenAsset) bool {
+	ready := func(dir string, files []modelAsset) bool {
 		for _, f := range files {
 			if !isFile(filepath.Join(dir, f.name)) {
 				return false
@@ -232,16 +232,16 @@ func PrepareQwenTrainer(ctx context.Context) (*QwenTrainer, error) {
 		if _, err := exec.LookPath("uv"); err != nil {
 			return errors.New("для обучения LoRA установите uv через проверку окружения")
 		}
-		if err := qwenCommand(ctx, nil, "uv", "venv", "--relocatable", "--python", "3.12", tmp); err != nil {
+		if err := modelCommand(ctx, nil, "uv", "venv", "--relocatable", "--python", "3.12", tmp); err != nil {
 			return err
 		}
 		args := []string{"pip", "install", "--python", filepath.Join(tmp, "bin/python"), "torch==2.8.0", "torchaudio==2.8.0", "peft==0.18.1", "transformers==4.57.3", "accelerate==1.12.0", "gguf==0.19.0", "numpy<2.4", "librosa>=0.11,<0.12", "soundfile", "sox", "einops", "onnxruntime"}
-		if QwenTrainGPU(ctx) {
+		if TrainingGPU(ctx) {
 			args = append(args, "--torch-backend", "cu128")
 		} else {
 			args = append(args, "--torch-backend", "cpu")
 		}
-		return qwenCommand(ctx, nil, "uv", args...)
+		return modelCommand(ctx, nil, "uv", args...)
 	})
 	if err != nil {
 		return nil, err
@@ -261,5 +261,5 @@ func (t *QwenTrainer) Train(ctx context.Context, manifest, out string, budget ui
 		defer display.flush()
 		output = display
 	}
-	return runQwenCommand(ctx, output, env, t.python, "-u", "-c", trainingScript, t.weights, manifest, out, strconv.FormatUint(budget, 10))
+	return runModelCommand(ctx, output, env, t.python, "-u", "-c", trainingScript, t.weights, manifest, out, strconv.FormatUint(budget, 10))
 }

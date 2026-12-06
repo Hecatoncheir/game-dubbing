@@ -115,16 +115,18 @@ type spec struct {
 }
 type profile struct {
 	spec
-	root           string
-	document       yaml.Node
-	voices         map[string]characterFiles
-	references     dispatch.References
-	needsReading   bool
-	originalHashes map[string]string
-	corpora        map[string]voiceCorpus
-	adapters       map[string]adapterState
-	trainer        *models.QwenTrainer
-	qwen           *models.QwenRuntime
+	root              string
+	document          yaml.Node
+	voices            map[string]characterFiles
+	references        dispatch.References
+	needsReading      bool
+	originalHashes    map[string]string
+	corpora           map[string]voiceCorpus
+	adapters          map[string]adapterState
+	trainer           *models.QwenTrainer
+	engine            ttsEngine
+	cosy, cosyTrainer *models.CosyRuntime
+	qwen              *models.QwenRuntime
 }
 
 func localPath(s string) bool {
@@ -190,6 +192,7 @@ func (p *profile) validate(stage string) error {
 	voiceFiles := map[string]bool{}
 	for name := range p.Characters {
 		voiceFiles[path.Join(name, "state.json")] = true
+		voiceFiles[path.Join(name, "cosyvoice3")] = true
 	}
 	for name, c := range p.Characters {
 		if !localPath(name) || !localPath(c.Reference) || !localPath(c.Fingerprint) || voiceFiles[c.Fingerprint] || c.Speaker < 0 || c.Speaker > 4 {

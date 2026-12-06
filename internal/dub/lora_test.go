@@ -60,7 +60,7 @@ func TestAdapterIntegrityAndCorpusThreshold(t *testing.T) {
 	if !matchingTranscript(transcriptWords("Keep your eyes on me!"), transcriptWords("Keep yer eyes on me.")) || matchingTranscript(transcriptWords("Stay focused."), transcriptWords("Didn't even notice.")) {
 		t.Fatal("сверка расшифровок")
 	}
-	p := profile{root: t.TempDir()}
+	p := profile{root: t.TempDir(), engine: qwenTTS}
 	dir := p.adapterDir("hero")
 	key := signature("corpus")
 	a := filepath.Join(dir, key+".gguf")

@@ -16,6 +16,7 @@ import (
 
 type options struct {
 	delivery                                   *deliveryMode
+	legacySpeaker                              bool
 	noIntonation, forceWhisper                 bool
 	maxSpeed                                   *float64
 	reference, output, text, previous, english string
@@ -47,6 +48,7 @@ func parseArgs(args []string) (options, error) {
 		flags.Usage()
 		return o, errors.New("нужны два пути к WAV, непустой текст и номер голоса от 0 до 4")
 	}
+	o.legacySpeaker = flags.Changed("speaker")
 	o.reference, o.output = flags.Arg(0), flags.Arg(1)
 	return o, nil
 }
@@ -75,27 +77,42 @@ func validatePaths(o options) error {
 }
 
 func deviceArgs(ctx context.Context, args []string) (context.Context, []string, error) {
-	if len(args) == 0 || (args[0] != "--device" && !strings.HasPrefix(args[0], "--device=")) {
-		return ctx, args, nil
-	}
-	name, attached := strings.CutPrefix(args[0], "--device=")
-	args = args[1:]
-	if !attached {
-		if len(args) == 0 {
-			return ctx, nil, errors.New("после --device укажите hybrid, cpu или gpu")
+	for len(args) > 0 {
+		key, value, attached := strings.Cut(args[0], "=")
+		if key != "--device" && key != "--tts" {
+			break
 		}
-		name, args = args[0], args[1:]
+		args = args[1:]
+		if !attached {
+			if len(args) == 0 {
+				return ctx, nil, fmt.Errorf("после %s укажите значение", key)
+			}
+			value, args = args[0], args[1:]
+		}
+		switch key {
+		case "--tts":
+			switch strings.ToLower(value) {
+			case "cosyvoice3":
+				ctx = withEngine(ctx, cosyVoice)
+			case "qwen3-tts":
+				ctx = withEngine(ctx, qwenTTS)
+			default:
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите cosyvoice3 или qwen3-tts", value)
+			}
+		case "--device":
+			switch strings.ToLower(value) {
+			case "hybrid":
+				ctx = models.WithDevice(ctx, models.Hybrid)
+			case "cpu":
+				ctx = models.WithDevice(ctx, models.CPU)
+			case "gpu":
+				ctx = models.WithDevice(ctx, models.GPU)
+			default:
+				return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите hybrid, cpu или gpu", value)
+			}
+		}
 	}
-	switch strings.ToLower(name) {
-	case "hybrid":
-		return models.WithDevice(ctx, models.Hybrid), args, nil
-	case "gpu":
-		return models.WithDevice(ctx, models.GPU), args, nil
-	case "cpu":
-		return models.WithDevice(ctx, models.CPU), args, nil
-	default:
-		return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите hybrid, cpu или gpu", name)
-	}
+	return ctx, args, nil
 }
 
 func Run(ctx context.Context, args []string) error {
@@ -103,7 +120,7 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	activity.Log(ctx, "Выбор устройства при запуске", "устройство", models.DeviceFrom(ctx))
+	activity.Log(ctx, "Режим запуска", "устройство", models.DeviceFrom(ctx), "движок", engineFrom(ctx))
 	if len(args) == 0 {
 		if !interactiveTerminal() {
 			fmt.Println("Для пакетной сборки используйте команду build.")
@@ -139,12 +156,30 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if o.legacySpeaker && ctx.Value(engineKey{}) != nil {
+		return errors.New("выберите --tts для CosyVoice или Qwen либо --speaker для Vosk")
+	}
 	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
 	return withRAM(ctx, func(ctx context.Context) error {
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
+			if err := validatePaths(o); err != nil {
+				return err
+			}
+			take := o
+			if take.previous == "" && !take.legacySpeaker {
+				dir, err := os.MkdirTemp(filepath.Dir(o.output), ".dub-")
+				if err != nil {
+					return err
+				}
+				defer os.RemoveAll(dir)
+				take.previous, err = (&profile{}).synthesize(ctx, "образец WAV", o.reference, "", "по образцу", take, dir)
+				if err != nil {
+					return activity.CommandError(ctx, err)
+				}
+			}
 			speech := recorder{reference: o.reference, speaker: o.speaker}
 			defer speech.close()
-			return activity.CommandError(ctx, render(ctx, o, &speech))
+			return activity.CommandError(ctx, render(ctx, take, &speech))
 		})
 	})
 }

@@ -31,7 +31,7 @@ func TestLegacyCharacterLayout(t *testing.T) {
 	put("voices/hero.json", string(fp))
 	check := func(p *profile) {
 		t.Helper()
-		if err := p.inspect(context.Background()); err != nil || !p.allVoicesReady() {
+		if err := p.inspect(withEngine(context.Background(), qwenTTS)); err != nil || !p.allVoicesReady() {
 			t.Fatal("отпечаток не найден", err)
 		}
 		if s, err := p.cachedAdapter("hero", key); err != nil || s != state {

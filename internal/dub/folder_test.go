@@ -90,7 +90,7 @@ func TestFolderRefreshCannotStartParent(t *testing.T) {
 func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	p, item, _ := reviewFixture(t)
 	id := item.line.ID
-	ctx := context.Background()
+	ctx := withEngine(context.Background(), qwenTTS)
 	s := p.Progress.Lines[id]
 	// Предыдущая попытка успела записать эту реплику до остановки.
 	p.Progress.FolderRuns = map[string]map[string]string{"s": {id: signature(s.Input, s.Audio)}}

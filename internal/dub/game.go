@@ -278,6 +278,7 @@ func (p *profile) renderInput(l lineSpec, english, prepared, original string, of
 }
 
 func (p *profile) inspect(ctx context.Context) error {
+	p.engine = engineFrom(ctx)
 	p.inspectVoices()
 	p.originalHashes = map[string]string{}
 	lines := make(map[string]lineState, len(p.Lines))
@@ -347,48 +348,19 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return "", 0, err
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(output), ".qwen-")
+	dir, err := os.MkdirTemp(filepath.Dir(output), ".dub-")
 	if err != nil {
 		return "", 0, err
 	}
 	defer os.RemoveAll(dir)
 	o.text = p.spokenText(text)
-	prompt := qwenPrompt(o.text)
 	o.reference = p.file(p.Paths.Original, l.ID+".wav")
 	o.output = output
 	o.english, err = p.sourceText(l.ID)
 	if err != nil {
 		return "", 0, err
 	}
-	state, ok := p.adapters[l.Character]
-	if !ok {
-		return "", 0, fmt.Errorf("не проверен адаптер %s", l.Character)
-	}
-	adapter := ""
-	mode := "по образцу"
-	if state.AdapterSHA != "" {
-		adapter = filepath.Join(p.adapterDir(l.Character), state.Input+".gguf")
-		mode = "LoRA 0,30"
-	}
-	if p.qwen == nil {
-		p.qwen, err = models.PrepareQwen(ctx)
-		if err != nil {
-			return "", 0, err
-		}
-	}
-	duration, err := clipDuration(ctx, o.reference)
-	if err != nil {
-		return "", 0, err
-	}
-	frames := min(1800, max(96, int(duration*25)+64, len([]rune(prompt))*4))
-	activity.Printf(ctx, "Qwen3-TTS · %s · %s · текст для синтеза: «%s»\n", l.Character, mode, prompt)
-	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
-	o.previous, err = qwenTake(ctx, dir, frames, func(path string, seed int) error {
-		if _, err := speechBudget(ctx, 2560*mib, 512*mib, "Озвучка Qwen3-TTS"); err != nil {
-			return err
-		}
-		return p.qwen.Synthesize(ctx, reference, prompt, adapter, path, frames, seed)
-	})
+	o.previous, err = p.synthesizeTake(ctx, l, o, dir)
 	if err != nil {
 		return "", 0, err
 	}
@@ -537,10 +509,7 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 		return p.markPrepared(ctx)
 	}
 	if p.needsAdapters(stage) {
-		if err := p.indexCorpora(ctx); err != nil {
-			return err
-		}
-		if err := p.prepareAdapters(ctx); err != nil || stage == "lora" {
+		if err := p.prepareTakeAdapters(ctx); err != nil || stage == "lora" {
 			return err
 		}
 	}

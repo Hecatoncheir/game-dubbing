@@ -156,6 +156,7 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 }
 
 func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
+	p.engine = engineFrom(ctx)
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {
@@ -208,7 +209,11 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 			c.clips = append(c.clips, clip)
 			c.seconds += clip.Seconds
 		}
-		c.key = signature("qwen3-0.6b-r8-a16-v1", p.SourceLanguage, c.clips)
+		recipe := "qwen3-0.6b-r8-a16-v1"
+		if p.engine == cosyVoice {
+			recipe = "cosyvoice3-2512-r8-a16-v1"
+		}
+		c.key = signature(recipe, p.SourceLanguage, c.clips)
 		p.corpora[name] = c
 		state, err := p.cachedAdapter(name, c.key)
 		if err != nil {
@@ -221,11 +226,24 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 	return nil
 }
 
-func (p *profile) adapterDir(name string) string { return p.file(p.Paths.Characters, name) }
+func (p *profile) adapterDir(name string) string {
+	dir := p.file(p.Paths.Characters, name)
+	if p.engine == cosyVoice {
+		return filepath.Join(dir, "cosyvoice3")
+	}
+	return dir
+}
+func (p *profile) adapterFile(name, key string) string {
+	ext := ".gguf"
+	if p.engine == cosyVoice {
+		ext = ".safetensors"
+	}
+	return filepath.Join(p.adapterDir(name), key+ext)
+}
 func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 	dir := p.adapterDir(name)
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	legacy := os.IsNotExist(err)
+	legacy := p.engine == qwenTTS && os.IsNotExist(err)
 	if legacy {
 		data, err = os.ReadFile(p.file(legacyLoRA, filepath.Join(name, "state.json")))
 	}
@@ -245,7 +263,7 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 	if len(s.AdapterSHA) != 64 || !enoughClips(s.Clips, s.Seconds) {
 		return adapterState{}, nil
 	}
-	h, err := fileDigest(filepath.Join(dir, key+".gguf"))
+	h, err := fileDigest(p.adapterFile(name, key))
 	if legacy && os.IsNotExist(err) {
 		h, err = fileDigest(p.file(legacyLoRA, filepath.Join(name, key+".gguf")))
 	}
@@ -313,22 +331,35 @@ func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp stri
 	if err = os.WriteFile(manifest, data, 0600); err != nil {
 		return "", err
 	}
-	if p.trainer == nil {
-		p.trainer, err = models.PrepareQwenTrainer(ctx)
+	if models.TrainingGPU(ctx) {
+		ctx = models.WithDevice(ctx, models.GPU)
+	}
+	var run func(context.Context, string, string, uint64) error
+	output := filepath.Join(tmp, "adapter.gguf")
+	if p.engine == cosyVoice {
+		if p.cosyTrainer == nil {
+			p.cosyTrainer, err = models.PrepareCosy(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
-	}
-	output := filepath.Join(tmp, "adapter.gguf")
-	if models.QwenTrainGPU(ctx) {
-		ctx = models.WithDevice(ctx, models.GPU)
+		run = p.cosyTrainer.Train
+		output = filepath.Join(tmp, "adapter.safetensors")
+	} else {
+		if p.trainer == nil {
+			p.trainer, err = models.PrepareQwenTrainer(ctx)
+		}
+		if err != nil {
+			return "", err
+		}
+		run = p.trainer.Train
 	}
 	err = withVRAM(ctx, func(ctx context.Context) error {
 		budget, err := gpuBudget(ctx, 4096*mib, "Обучение LoRA")
 		if err != nil {
 			return err
 		}
-		return p.trainer.Train(ctx, manifest, output, budget)
+		return run(ctx, manifest, output, budget)
 	})
 	return output, err
 }
@@ -357,7 +388,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 			s.Seconds += r.Seconds
 		}
 		if enoughClips(s.Clips, s.Seconds) {
-			activity.Action(ctx, "Обучение LoRA · "+name)
+			activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s", p.engine, name))
 			path, err := p.trainAdapter(ctx, rows, tmp)
 			if err != nil {
 				return s, err
@@ -369,7 +400,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 			if err = ctx.Err(); err != nil {
 				return s, err
 			}
-			if err = os.Rename(path, filepath.Join(dir, c.key+".gguf")); err != nil {
+			if err = os.Rename(path, p.adapterFile(name, c.key)); err != nil {
 				return s, err
 			}
 		}
@@ -382,6 +413,13 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 		return s, err
 	}
 	return s, atomicWrite(filepath.Join(dir, "state.json"), raw)
+}
+
+func (p *profile) prepareTakeAdapters(ctx context.Context, names ...string) error {
+	if err := p.indexCorpora(ctx, names...); err != nil {
+		return err
+	}
+	return p.prepareAdapters(ctx)
 }
 
 func (p *profile) prepareAdapters(ctx context.Context) error {
@@ -404,7 +442,7 @@ func (p *profile) prepareAdapters(ctx context.Context) error {
 		if s.AdapterSHA != "" {
 			mode = "LoRA готова"
 		}
-		activity.Printf(ctx, "%s · %s · %d записей, %.1f с\n", name, mode, s.Clips, s.Seconds)
+		activity.Printf(ctx, "%s · %s · %s · записей %d, %.1f с\n", name, p.engine, mode, s.Clips, s.Seconds)
 		activity.Step(ctx, loraStage, i+1, len(names), "")
 	}
 	return nil
