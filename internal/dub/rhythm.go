@@ -222,8 +222,31 @@ func readWave(path string) (pcm16, error) {
 	return readPCM16(raw)
 }
 
+// Вставляем тишину перед первой фразой и в середину совпавших пауз.
+// Сдвиг может только расти: каждый исходный отсчёт дубля сохраняется.
+func padPhrases(src pcm16, in, out []span, frames int) pcm16 {
+	stride := 2 * src.channels
+	result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
+	spare := frames - src.frames()
+	from, shift := 0, 0
+	for i := range in {
+		cut := 0
+		if i > 0 {
+			cut = (in[i-1].end + in[i].start) / 2
+		}
+		copy(result.samples[(from+shift)*stride:], src.samples[from*stride:cut*stride])
+		from = cut
+		shift = min(spare, max(shift, out[i].start-in[i].start))
+	}
+	copy(result.samples[(from+shift)*stride:], src.samples[from*stride:])
+	return result
+}
+
 func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavInfo, o options, dir, output string) error {
 	in, out := matchPhrases(original, dub, o.english, o.text, ref.Rate)
+	if src.frames() < int(ref.Frames) {
+		return writePCM(output, padPhrases(src, in, out, int(ref.Frames)))
+	}
 	// Оставляем несколько миллисекунд затухающего звука возле тихих согласных.
 	for i := range in {
 		in[i].start = max(0, in[i].start-ref.Rate/125)

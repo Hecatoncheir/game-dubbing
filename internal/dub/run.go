@@ -167,7 +167,7 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	}
 	spoken := speech.frontend.readingFor(o.text)
 	activity.Printf(ctx, "Исходная фраза  %.3f с  %s\n", audio.seconds(), spoken)
-	activity.Action(ctx, "Rubber Band подгоняет длительность")
+	activity.Action(ctx, "Подгонка дубля к длительности оригинала")
 	if err := fit(ctx, recording, ref, dir, o); err != nil {
 		return err
 	}

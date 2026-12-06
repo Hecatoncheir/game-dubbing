@@ -224,6 +224,7 @@ func (m *dashboard) liveKey(key string) tea.Cmd {
 	if j.ended.IsZero() {
 		switch key {
 		case "esc", "ctrl+c", "q", "й":
+			activity.Log(m.ctx, "Запрошена остановка из меню", "клавиша", key, "операция", j.label)
 			j.stopping = true
 			j.quit = j.quit || key != "esc"
 			j.cancel()

@@ -68,6 +68,12 @@ func fit(ctx context.Context, path string, ref wavInfo, dir string, o options) e
 	if err != nil {
 		return err
 	}
+	if info.Frames == ref.Frames && info.Rate == ref.Rate {
+		return os.Rename(source, o.output)
+	}
+	if info.Frames < ref.Frames {
+		activity.Printf(ctx, "Сохраняю темп дубля, добавляю %.3f с тишины\n", float64(ref.Frames-info.Frames)/float64(ref.Rate))
+	}
 	original, err := detectPhrasing(ctx, o.reference, int(ref.Frames), ref.Rate)
 	if err != nil {
 		return err
@@ -87,7 +93,13 @@ func fit(ctx context.Context, path string, ref wavInfo, dir string, o options) e
 		if err := fitPhrases(ctx, pcm, original, dub, ref, o, dir, fitted); err != nil {
 			return err
 		}
-	} else if err := stretch(ctx, source, fitted, int(ref.Frames), ref.Rate); err != nil {
+	} else if info.Frames < ref.Frames {
+		err = runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", source,
+			"-af", fmt.Sprintf("apad=whole_len=%d", ref.Frames), "-c:a", "pcm_s16le", fitted)
+	} else {
+		err = stretch(ctx, source, fitted, int(ref.Frames), ref.Rate)
+	}
+	if err != nil {
 		return err
 	}
 	got, err := probe(ctx, fitted)

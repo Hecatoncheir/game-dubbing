@@ -211,6 +211,9 @@ func (g *vramGuard) watch() {
 			return
 		case <-tick.C:
 			if _, err := g.budget(g.ctx, 0, "Контроль во время работы"); err != nil {
+				if g.ctx.Err() == nil {
+					activity.Log(g.ctx, "Остановка по защите видеопамяти", "причина", err)
+				}
 				g.stop(err)
 				return
 			}

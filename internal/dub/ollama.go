@@ -91,6 +91,9 @@ type loadedModel struct {
 func loadedGigaChat(ctx context.Context) (loadedModel, error) {
 	var status struct{ Models []loadedModel }
 	if err := ollamaRequest(ctx, ollama, "ps", nil, &status); err != nil {
+		if cause := context.Cause(ctx); cause != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, cause)) {
+			return loadedModel{}, cause
+		}
 		return loadedModel{}, fmt.Errorf("%w: проверка устройства Ollama: %w", models.ErrDeviceUnavailable, err)
 	}
 	for _, entry := range status.Models {

@@ -20,6 +20,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Не удалось открыть журнал:", logErr)
 	}
 	err := dub.Run(ctx, os.Args[1:])
+	if ctx.Err() != nil {
+		activity.Log(ctx, "Получен сигнал остановки", "причина", context.Cause(ctx))
+	}
 	stop()
 	if finish != nil {
 		finish(err)

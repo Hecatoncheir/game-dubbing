@@ -3,6 +3,7 @@ package dub
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -70,11 +71,17 @@ func TestLiveCancellationWaitsForWorker(t *testing.T) {
 	m := &dashboard{ctx: context.Background(), send: func(tea.Msg) {}}
 	started := make(chan struct{})
 	finish := make(chan struct{})
-	cmd := m.startLive("Операция", "text", nil, func(ctx context.Context) error {
+	client := ollama
+	t.Cleanup(func() { ollama = client })
+	ollama = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
 		close(started)
-		<-ctx.Done()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+	cmd := m.startLive("Операция", "text", nil, func(ctx context.Context) error {
+		err := checkOllamaDevice(ctx)
 		<-finish
-		return ctx.Err()
+		return err
 	})
 	commands := cmd().(tea.BatchMsg)
 	result := make(chan tea.Msg, 1)
@@ -86,7 +93,7 @@ func TestLiveCancellationWaitsForWorker(t *testing.T) {
 	}
 	close(finish)
 	m.Update(<-result)
-	if m.live.ended.IsZero() || !errors.Is(m.live.err, context.Canceled) {
+	if m.live.ended.IsZero() || !m.live.stopping || !errors.Is(m.live.err, context.Canceled) {
 		t.Fatal(m.live.err)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
