@@ -35,7 +35,7 @@ func processGames(ctx context.Context, dir, stage string) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if !entry.IsDir() {
+		if !profileDirectory(entry) {
 			continue
 		}
 		root := filepath.Join(dir, entry.Name())

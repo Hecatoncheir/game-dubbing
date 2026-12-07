@@ -105,6 +105,7 @@ type spec struct {
 	Subtitles      *subtitleSpec `yaml:"subtitles,omitempty"`
 	Version        int
 	Game, Scope    string
+	SteamAppID     string            `yaml:"steam_appid,omitempty"`
 	SteamDir       string            `yaml:"steam_dir"`
 	SourceLanguage string            `yaml:"source_language"`
 	Pronunciations map[string]string `yaml:"pronunciations,omitempty"`
@@ -314,14 +315,24 @@ func (p *profile) characterDefaults() {
 	}
 }
 
+func newProfile(root string) *profile {
+	p := &profile{root: root}
+	p.SourceLanguage = "en"
+	p.Paths = gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text", DubText: "translate_text_for_dub", TranslateText: "translate_text", Translate: "translate", Dist: "dist"}
+	return p
+}
+
 func readProfile(root, stage string) (*profile, error) {
+	return readSteamProfile(root, stage, nil)
+}
+
+func readSteamProfile(root, stage string, proposed []steamLine) (*profile, error) {
 	raw, err := os.ReadFile(filepath.Join(root, "spec.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	p := &profile{root: root}
-	p.SourceLanguage = "en"
-	p.Paths = gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text", DubText: "translate_text_for_dub", Translate: "translate", Dist: "dist"}
+	p := newProfile(root)
+	p.Paths.TranslateText = "" // При чтении различаем старые поля translate/dub и новые имена.
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err = dec.Decode(&p.spec); err != nil {
@@ -355,6 +366,15 @@ func readProfile(root, stage string) (*profile, error) {
 		}
 		p.Progress = saved
 		p.Progress.Details = progressFile
+	}
+	if p.SteamAppID != "" {
+		if proposed == nil {
+			proposed, err = readSteamLines(root)
+			if err != nil {
+				return nil, err
+			}
+		}
+		addSteamLines(p, proposed)
 	}
 	p.characterDefaults()
 	if err = p.validate(stage); err != nil {

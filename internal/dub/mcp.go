@@ -77,13 +77,16 @@ func runMCP(ctx context.Context, args []string) error {
 		return err
 	}
 	a := dubbingMCP{root}
-	if _, err = os.ReadDir(root); err != nil {
+	if err = os.MkdirAll(root, 0755); err != nil {
 		return err
 	}
 	return a.server().Run(ctx, &mcp.StdioTransport{})
 }
 func (a dubbingMCP) server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "game-dubbing", Version: "1.0.0"}, nil)
+	registerTool(s, "list_steam_games", "Установленные игры в локальных библиотеках Steam.", true, steamGames)
+	registerTool(s, "inspect_steam_game", "Типы файлов и примеры путей в игре или выбранной папке.", true, inspectSteam)
+	registerTool(s, "prepare_steam_episode", "Проверить или импортировать отдельные WAV персонажей в профиль. По умолчанию только просмотр.", false, a.prepareSteam)
 	registerTool(s, "list_games", "Профили игр и последний сохранённый прогресс.", true, a.listGames)
 	registerTool(s, "search_lines", "Поиск по ID, персонажу, исходному, официальному и подготовленному тексту.", true, a.search)
 	registerTool(s, "get_line", "Тексты, длительность, таймкоды дорожки, исходный WAV, дубль и версия для выбора.", true, a.line)
@@ -128,7 +131,7 @@ func (a dubbingMCP) listGames(ctx context.Context, _ struct{}) (object, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !d.IsDir() {
+		if !profileDirectory(d) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(a.games, d.Name(), "spec.yaml")); os.IsNotExist(err) {

@@ -36,7 +36,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 	if err != nil && !os.IsNotExist(err) {
 		l.err = err
 	}
-	entries = slices.DeleteFunc(entries, func(d os.DirEntry) bool { return !d.IsDir() })
+	entries = slices.DeleteFunc(entries, func(d os.DirEntry) bool { return !profileDirectory(d) })
 	// По одному этапу на профиль и один на окружение. Внутри идут замеры по репликам и файлам.
 	total := float64(len(entries) + 1)
 	for i, d := range entries {

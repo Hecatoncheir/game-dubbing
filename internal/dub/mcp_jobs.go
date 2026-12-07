@@ -22,7 +22,7 @@ import (
 
 type startArg struct {
 	Game      string `json:"game"`
-	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для замены WAV подготовленной папки, build для полной сборки, pack для архива"`
+	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для замены WAV подготовленной папки, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
 	Folder    string `json:"folder,omitempty"`
 	Engine    string `json:"engine,omitempty" jsonschema:"cosyvoice3, qwen3-tts или silero"`
 	Device    string `json:"device,omitempty" jsonschema:"cosy-auto, hybrid, cpu или gpu"`
@@ -103,9 +103,9 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 		if in.Folder == "" {
 			return nil, errors.New("укажите папку подготовленных текстов")
 		}
-	case "build", "pack":
+	case "build", "pack", "subtitles":
 		if in.Folder != "" {
-			return nil, errors.New("build и pack обрабатывают профиль целиком")
+			return nil, errors.New("эта операция обрабатывает профиль целиком")
 		}
 	default:
 		return nil, errors.New("неизвестная операция")
@@ -454,7 +454,7 @@ func runJob(ctx context.Context, root string, r jobRequest, take func(takeResult
 	switch r.Start.Operation {
 	case "redub_folder":
 		return renderFolder(ctx, root, r.Start.Folder)
-	case "build", "pack":
+	case "build", "pack", "subtitles":
 		return processGame(ctx, root, r.Start.Operation, "")
 	case "render_missing":
 		return withRAM(ctx, func(ctx context.Context) error {

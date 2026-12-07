@@ -80,14 +80,22 @@ func printReview(ctx context.Context, root string) error {
 	return nil
 }
 
-func lockProfile(root, stage string) (*profile, *os.File, error) {
+func openProfileLock(root string) (*os.File, error) {
 	f, err := os.Open(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, nil, fmt.Errorf("профиль занят: %w", err)
+		return nil, fmt.Errorf("профиль занят: %w", err)
+	}
+	return f, nil
+}
+
+func lockProfile(root, stage string) (*profile, *os.File, error) {
+	f, err := openProfileLock(root)
+	if err != nil {
+		return nil, nil, err
 	}
 	p, err := readProfile(root, stage)
 	if err == nil && stage != "subtitles" {
