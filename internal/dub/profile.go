@@ -127,6 +127,8 @@ type profile struct {
 	trainer           *models.QwenTrainer
 	engine            ttsEngine
 	cosy, cosyTrainer *models.CosyRuntime
+	cosyGuard         *vramGuard
+	cosyCPUOnly       bool
 	qwen              *models.QwenRuntime
 	silero            *models.SileroRuntime
 	sileroSpeakers    map[string]string

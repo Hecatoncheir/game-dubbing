@@ -13,10 +13,13 @@ const (
 	Hybrid Device = iota
 	CPU
 	GPU
+	CosyAuto
 )
 
 func (d Device) String() string {
 	switch d {
+	case CosyAuto:
+		return "CosyVoice GPU → CPU"
 	case CPU:
 		return "CPU"
 	case GPU:
@@ -35,12 +38,28 @@ func (d Device) Speech() Device {
 }
 
 type deviceKey struct{}
+type deviceSetting struct {
+	device   Device
+	explicit bool
+}
 
 func WithDevice(ctx context.Context, d Device) context.Context {
-	return context.WithValue(ctx, deviceKey{}, d)
+	return context.WithValue(ctx, deviceKey{}, deviceSetting{device: d, explicit: true})
+}
+
+func WithDefaultDevice(ctx context.Context, d Device) context.Context {
+	if DeviceIsExplicit(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, deviceKey{}, deviceSetting{device: d})
+}
+
+func DeviceIsExplicit(ctx context.Context) bool {
+	s, _ := ctx.Value(deviceKey{}).(deviceSetting)
+	return s.explicit
 }
 
 func DeviceFrom(ctx context.Context) Device {
-	d, _ := ctx.Value(deviceKey{}).(Device)
-	return d
+	s, _ := ctx.Value(deviceKey{}).(deviceSetting)
+	return s.device
 }

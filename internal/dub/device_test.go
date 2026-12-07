@@ -22,9 +22,10 @@ func TestDeviceSelection(t *testing.T) {
 		args   []string
 		device models.Device
 	}{
-		{[]string{"build"}, models.Hybrid},
+		{[]string{"build"}, models.CosyAuto},
 		{[]string{"--device=hybrid", "build"}, models.Hybrid},
 		{[]string{"--device", "cpu", "build"}, models.CPU},
+		{[]string{"--device=cosy-auto", "build"}, models.CosyAuto},
 		{[]string{"--device=GPU", "build"}, models.GPU},
 	} {
 		got, args, err := deviceArgs(ctx, tc.args)
@@ -37,12 +38,24 @@ func TestDeviceSelection(t *testing.T) {
 			t.Fatal(args)
 		}
 	}
-	m := &dashboard{ctx: ctx}
+	m := &dashboard{ctx: ctx, defaultDevice: true, device: cosyVoice.defaultDevice()}
+	for _, want := range []models.Device{models.Hybrid, models.Hybrid, models.CosyAuto} {
+		m.switchEngine()
+		if m.device != want {
+			t.Fatalf("движок %s: выбрано %s, ожидалось %s", m.engine, m.device, want)
+		}
+	}
 	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("в")}
 	for _, want := range []models.Device{models.CPU, models.GPU, models.Hybrid} {
 		m.loading = false
 		if _, cmd := m.Update(key); cmd == nil || m.device != want || !m.loading {
 			t.Fatal("не применён выбор", want)
+		}
+		for range engineCount {
+			m.switchEngine()
+			if m.device != want {
+				t.Fatal("потерян ручной выбор", want, m.engine)
+			}
 		}
 	}
 }

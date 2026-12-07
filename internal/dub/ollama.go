@@ -170,6 +170,9 @@ func pullGigaChat(ctx context.Context) error {
 }
 
 func requestChatField(ctx context.Context, field, instruction, input string, seed int, choices ...string) (string, error) {
+	if models.DeviceFrom(ctx) == models.CosyAuto {
+		ctx = models.WithDevice(ctx, models.Hybrid)
+	}
 	prop := map[string]any{"type": "string"}
 	if field == "reading" {
 		prop["pattern"] = russianReading.String()

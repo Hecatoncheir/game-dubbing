@@ -5,12 +5,22 @@ import math
 import os
 import random
 import sys
+import threading
+import traceback
+
+# Библиотеки могут писать в stdout даже из нативного кода. Оставляем
+# исходный stdout исключительно для ответов на последовательные запросы Go.
+worker = sys.argv[1] == "serve"
+if worker:
+    replies = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
 
 import numpy as np
 import soundfile as sf
 import torch
 from cosyvoice.cli.cosyvoice import AutoModel
 from peft import LoraConfig, inject_adapter_in_model
+from peft.tuners.tuners_utils import BaseTunerLayer
 from safetensors.torch import load_file, save_file
 
 
@@ -21,16 +31,43 @@ def attach_adapter(lm):
     return {name: p for name, p in lm.named_parameters() if p.requires_grad}
 
 
-def synthesize(model, reference, text, output, adapter):
-    if adapter:
-        params = attach_adapter(model.model.llm)
-        saved = load_file(adapter)
-        if params.keys() != saved.keys():
-            raise ValueError("Адаптер не соответствует CosyVoice 3")
-        with torch.no_grad():
-            for name, p in params.items():
-                p.copy_(saved[name])
-        model.model.llm.eval()
+class VoiceAdapter:
+    def __init__(self, lm):
+        self.lm = lm
+        self.params = None
+        self.path = ""
+        self.rng = None
+
+    def select(self, path):
+        # Инициализация слоёв LoRA потребляет случайные числа. Возвращаем
+        # то же состояние генераторов, что и при первом синтезе этого типа.
+        random.seed(124)
+        np.random.seed(124)
+        torch.manual_seed(124)
+        if path and self.params is None:
+            self.params = attach_adapter(self.lm)
+            self.lm.eval()
+            self.rng = torch.get_rng_state(), torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+        if path != self.path:
+            if bool(path) != bool(self.path):
+                for layer in self.lm.modules():
+                    if isinstance(layer, BaseTunerLayer):
+                        layer.enable_adapters(bool(path))
+            if path:
+                saved = load_file(path)
+                if self.params.keys() != saved.keys():
+                    raise ValueError("Адаптер не соответствует CosyVoice 3")
+                with torch.no_grad():
+                    for name, param in self.params.items():
+                        param.copy_(saved[name])
+            self.path = path
+        if path:
+            torch.set_rng_state(self.rng[0])
+            if self.rng[1] is not None:
+                torch.cuda.set_rng_state(self.rng[1])
+
+
+def synthesize(model, reference, text, output):
     direction = "Speak naturally in Russian, following the punctuation."
     if text.rstrip().endswith("[sigh]"):
         direction += " After the last word, give an audible sigh."
@@ -97,22 +134,67 @@ def train(model, manifest, output):
             save_file({n: p.detach().cpu().contiguous() for n, p in params.items()}, output)
 
 
-mode, weights, device, budget, *args = sys.argv[1:]
-torch.set_num_threads(3)
-if device == "GPU":
+class CUDAUnavailable(RuntimeError):
+    pass
+
+
+def configure(device, budget):
+    if device != "GPU":
+        return
     if not torch.cuda.is_available():
-        raise RuntimeError("PyTorch не видит выбранную видеокарту NVIDIA")
+        raise CUDAUnavailable("PyTorch не видит выбранную видеокарту NVIDIA")
     free, total = torch.cuda.mem_get_info()
     reserve = int(os.environ.get("GAME_DUBBING_VRAM_RESERVE_MIB", "1024")) * 2**20
     allowance = min(int(budget), free - reserve)
     if allowance <= 0:
-        raise RuntimeError("Недостаточно свободной видеопамяти для CosyVoice")
+        raise torch.cuda.OutOfMemoryError("Исчерпан бюджет видеопамяти CosyVoice")
     torch.cuda.set_per_process_memory_fraction(min(1.0, allowance / total))
-model = AutoModel(model_dir=weights, fp16=False)
-random.seed(124)
-np.random.seed(124)
-torch.manual_seed(124)
-if mode == "train":
-    train(model, *args)
+
+
+def report_error(error):
+    traceback.print_exception(error, file=sys.stderr)
+    message = str(error)
+    markers = ("cuda out of memory", "cudaerroroutofmemory", "cuda failure 2: out of memory",
+               "cuda error: out of memory", "cuda_error_out_of_memory",
+               "cublas_status_alloc_failed", "cudnn_status_alloc_failed")
+    oom = sys.argv[3] == "GPU" and (isinstance(error, torch.cuda.OutOfMemoryError)
+                                    or any(marker in message.lower() for marker in markers))
+    print(json.dumps({"error": message or type(error).__name__, "oom": oom,
+                      "unavailable": isinstance(error, CUDAUnavailable)}), file=replies, flush=True)
+
+
+def thread_error(args):
+    # CosyVoice декодирует токены в отдельном потоке. Ошибка в нём делает
+    # полученную запись неполной, даже если основной поток ещё продолжает работу.
+    report_error(args.exc_value)
+    os._exit(1)
+
+
+def serve(weights, device, budget):
+    threading.excepthook = thread_error
+    try:
+        configure(device, budget)
+        model = AutoModel(model_dir=weights, fp16=False)
+        voice = VoiceAdapter(model.model.llm)
+        print('{"ready":true}', file=replies, flush=True)
+        for line in sys.stdin:
+            request = json.loads(line)
+            voice.select(request["adapter"])
+            synthesize(model, request["reference"], request["text"], request["output"])
+            print('{"ready":true}', file=replies, flush=True)
+    except Exception as error:
+        report_error(error)
+        sys.exit(1)
+
+
+mode, weights, device, budget, *args = sys.argv[1:]
+torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "3")) if worker else 3)
+if worker:
+    serve(weights, device, budget)
 else:
-    synthesize(model, *args)
+    configure(device, budget)
+    model = AutoModel(model_dir=weights, fp16=False)
+    random.seed(124)
+    np.random.seed(124)
+    torch.manual_seed(124)
+    train(model, *args)

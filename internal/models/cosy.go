@@ -39,7 +39,10 @@ var cosyScript string
 //go:embed cosy_requirements.txt
 var cosyRequirements string
 
-type CosyRuntime struct{ root, env string }
+type CosyRuntime struct {
+	root, env string
+	runner    *cosyWorker
+}
 
 func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 	cache, err := cacheDir()
@@ -47,7 +50,7 @@ func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 		return nil, err
 	}
 	root := filepath.Join(cache, "cosyvoice3-0.5b-2512")
-	return &CosyRuntime{root, filepath.Join(root, "env-v1-"+strings.ToLower(DeviceFrom(ctx).Speech().String()))}, nil
+	return &CosyRuntime{root: root, env: filepath.Join(root, "env-v1-"+strings.ToLower(DeviceFrom(ctx).Speech().String()))}, nil
 }
 
 func (c *CosyRuntime) vars() []string {
@@ -164,19 +167,15 @@ func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, a
 	if err := modelCommand(ctx, nil, "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", reference, "-t", "29.9", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref); err != nil {
 		return err
 	}
-	return c.run(ctx, budget, "synth", ref, text, output, adapter)
+	return c.request(ctx, budget, cosyRequest{ref, text, output, adapter})
 }
 
 func (c *CosyRuntime) Train(ctx context.Context, manifest, output string, budget uint64) error {
-	return c.run(ctx, budget, "train", manifest, output)
-}
-
-func (c *CosyRuntime) run(ctx context.Context, budget uint64, mode string, args ...string) error {
 	env := c.vars()
 	device := DeviceFrom(ctx).Speech()
 	if device == CPU {
 		env = append(env, "CUDA_VISIBLE_DEVICES=")
 	}
-	command := []string{"-u", "-c", cosyScript, mode, filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10)}
-	return modelCommand(ctx, env, filepath.Join(c.env, "bin/python"), append(command, args...)...)
+	command := []string{"-u", "-c", cosyScript, "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output}
+	return modelCommand(ctx, env, filepath.Join(c.env, "bin/python"), command...)
 }

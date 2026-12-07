@@ -18,7 +18,9 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		tts    ttsEngine
 		device models.Device
 	}{
-		{nil, cosyVoice, models.Hybrid},
+		{nil, cosyVoice, models.CosyAuto},
+		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
+		{[]string{"--tts=qwen3-tts"}, qwenTTS, models.Hybrid},
 		{[]string{"--tts=silero"}, sileroTTS, models.Hybrid},
 		{[]string{"--device", "cpu", "--tts=qwen3-tts"}, qwenTTS, models.CPU},
 		{[]string{"--tts", "cosyvoice3", "--device=gpu"}, cosyVoice, models.GPU},
@@ -28,7 +30,7 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 			t.Fatal(tc.args, args, err, engineFrom(got), models.DeviceFrom(got))
 		}
 	}
-	for _, args := range [][]string{{"--tts"}, {"--tts=other"}} {
+	for _, args := range [][]string{{"--tts"}, {"--tts=other"}, {"--device=cosy-auto", "--tts=silero"}} {
 		if _, _, err := deviceArgs(ctx, args); err == nil {
 			t.Fatal(args)
 		}

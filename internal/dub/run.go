@@ -108,6 +108,8 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			}
 		case "--device":
 			switch strings.ToLower(value) {
+			case "cosy-auto":
+				ctx = models.WithDevice(ctx, models.CosyAuto)
 			case "hybrid":
 				ctx = models.WithDevice(ctx, models.Hybrid)
 			case "cpu":
@@ -115,9 +117,13 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			case "gpu":
 				ctx = models.WithDevice(ctx, models.GPU)
 			default:
-				return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите hybrid, cpu или gpu", value)
+				return ctx, nil, fmt.Errorf("неизвестное устройство %q, выберите hybrid, cosy-auto, cpu или gpu", value)
 			}
 		}
+	}
+	ctx = models.WithDefaultDevice(ctx, engineFrom(ctx).defaultDevice())
+	if models.DeviceFrom(ctx) == models.CosyAuto && engineFrom(ctx) != cosyVoice {
+		return ctx, nil, errors.New("режим cosy-auto доступен для CosyVoice 3")
 	}
 	return ctx, args, nil
 }
@@ -163,8 +169,11 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if o.legacySpeaker && ctx.Value(engineKey{}) != nil {
-		return errors.New("выберите --tts для выбора движка либо --speaker для Vosk")
+	if o.legacySpeaker {
+		ctx = models.WithDefaultDevice(ctx, models.Hybrid)
+		if ctx.Value(engineKey{}) != nil || models.DeviceFrom(ctx) == models.CosyAuto {
+			return errors.New("выберите --tts для выбора движка либо --speaker для Vosk")
+		}
 	}
 	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
 	return withRAM(ctx, func(ctx context.Context) error {
@@ -179,7 +188,9 @@ func Run(ctx context.Context, args []string) error {
 					return err
 				}
 				defer os.RemoveAll(dir)
-				take.previous, err = (&profile{}).synthesize(ctx, "образец WAV", o.reference, "", take, dir)
+				var p profile
+				defer p.closeCosy()
+				take.previous, err = p.synthesize(ctx, "образец WAV", o.reference, "", take, dir)
 				if err != nil {
 					return activity.CommandError(ctx, err)
 				}

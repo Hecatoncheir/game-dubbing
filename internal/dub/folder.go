@@ -119,6 +119,7 @@ func renderFolder(ctx context.Context, root, dir string) error {
 }
 
 func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, completed map[string]string) error {
+	defer p.closeCosy()
 	p.voices = make(map[string]characterFiles)
 	if p.Progress.Characters == nil {
 		p.Progress.Characters = make(map[string]string)

@@ -75,6 +75,10 @@ func (m *dashboard) switchEngine() {
 		current = m.availableStages()[m.stage].id
 	}
 	m.engine = (m.engine + 1) % engineCount
+	if m.defaultDevice || m.device == models.CosyAuto {
+		m.defaultDevice = true
+		m.device = m.engine.defaultDevice()
+	}
 	if current != "" {
 		if current == "lora" && m.engine == sileroTTS {
 			current = "characters"
@@ -145,6 +149,7 @@ const (
 type dashboard struct {
 	ctx            context.Context
 	device         models.Device
+	defaultDevice  bool
 	engine         ttsEngine
 	startupPrompt  bool
 	installScope   needs
@@ -180,7 +185,8 @@ func runUI(ctx context.Context) error {
 		return fmt.Errorf("для меню нужен интерактивный терминал. Используйте doctor для проверки или build для сборки всех игр")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	m := &dashboard{ctx: ctx, device: models.DeviceFrom(ctx), engine: engineFrom(ctx), startupPrompt: true, loading: true}
+	m := &dashboard{ctx: ctx, device: models.DeviceFrom(ctx), defaultDevice: !models.DeviceIsExplicit(ctx),
+		engine: engineFrom(ctx), startupPrompt: true, loading: true}
 	defer func() {
 		cancel()
 		// Дожидаемся завершения запущенного nvidia-smi перед выходом из меню.
@@ -587,8 +593,14 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "d", "D", "в", "В":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+				m.defaultDevice = false
 				switch m.device {
 				case models.Hybrid:
+					m.device = models.CPU
+					if m.engine == cosyVoice {
+						m.device = models.CosyAuto
+					}
+				case models.CosyAuto:
 					m.device = models.CPU
 				case models.CPU:
 					m.device = models.GPU
@@ -650,7 +662,7 @@ func doctor(ctx context.Context) error {
 		}
 		for _, card := range cards {
 			if card.memory.total == 0 {
-				if models.DeviceFrom(ctx) == models.Hybrid {
+				if models.DeviceFrom(ctx) != models.GPU {
 					continue
 				}
 				return fmt.Errorf("%s: нет показаний видеопамяти", card.name)
@@ -678,8 +690,9 @@ const cliHelp = `Русская озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
-По умолчанию включён гибрид: GigaChat на GPU при наличии памяти, речь на CPU.
-Перед командой можно указать --device hybrid, --device cpu или --device gpu.
+По умолчанию CosyVoice 3 озвучивает на GPU и переходит на CPU при нехватке видеопамяти.
+Для Qwen3-TTS и Silero по умолчанию выбран гибридный режим с синтезом на CPU.
+Перед командой можно указать --device cosy-auto, --device hybrid, --device cpu или --device gpu.
 По умолчанию CosyVoice 3 использует образец голоса персонажа и его LoRA, когда адаптер готов.
 Перед командой можно указать --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
 В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.

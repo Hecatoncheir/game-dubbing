@@ -541,6 +541,7 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 }
 
 func (p *profile) processModels(ctx context.Context, stage string) error {
+	defer p.closeCosy()
 	if stage == "stress" {
 		return p.markPrepared(ctx)
 	}

@@ -296,7 +296,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	}
 	if !online && !onPath("ollama") {
 		pkg := "ollama"
-		if models.DeviceFrom(ctx) == models.GPU || (models.DeviceFrom(ctx) == models.Hybrid && onPath("nvidia-smi")) {
+		if models.DeviceFrom(ctx) == models.GPU || (models.DeviceFrom(ctx) != models.CPU && onPath("nvidia-smi")) {
 			pkg = "ollama-cuda"
 		}
 		e = append(e, requirement{"Ollama · программа", chat, false, pkg})
@@ -343,7 +343,12 @@ func ttsRequirements(ctx context.Context) environment {
 		speechUses |= training
 		name += " и LoRA"
 	} else {
-		e = append(e, requirement{"CosyVoice 3 · веса и обучение LoRA " + models.DeviceFrom(trainCtx).Speech().String(), training, weights && trainer, "cosy-trainer"})
+		uses, label := training, "CosyVoice 3 · веса и обучение LoRA "
+		if models.DeviceFrom(ctx) == models.CosyAuto {
+			uses |= speech
+			label = "CosyVoice 3 · озвучка и обучение LoRA "
+		}
+		e = append(e, requirement{label + models.DeviceFrom(trainCtx).Speech().String(), uses, weights && trainer, "cosy-trainer"})
 	}
 	e = append(e, requirement{name, speechUses, weights && runtime, "cosy"})
 	var install needs
@@ -351,6 +356,9 @@ func ttsRequirements(ctx context.Context) environment {
 		install |= speech
 	}
 	if !trainer {
+		if models.DeviceFrom(ctx) == models.CosyAuto {
+			install |= speech
+		}
 		install |= training
 	}
 	if install != 0 {
@@ -441,7 +449,7 @@ func installPlan(missing environment) ([]installStep, error) {
 		steps = append(steps, installStep{"Подготовить CosyVoice 3 для озвучки", func(ctx context.Context) error { _, err := models.PrepareCosy(ctx); return err }})
 	}
 	if cosyTrainer {
-		steps = append(steps, installStep{"Подготовить обучение LoRA CosyVoice 3", func(ctx context.Context) error {
+		steps = append(steps, installStep{"Подготовить окружение CosyVoice 3 для GPU и LoRA", func(ctx context.Context) error {
 			if models.TrainingGPU(ctx) {
 				ctx = models.WithDevice(ctx, models.GPU)
 			}

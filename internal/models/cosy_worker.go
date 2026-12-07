@@ -1,0 +1,150 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"syscall"
+
+	"game-dubbing/internal/activity"
+)
+
+var ErrCosyVRAM = errors.New("недостаточно видеопамяти для CosyVoice")
+
+// Один процесс обслуживает последовательные запросы одной операции. Отдельный
+// stdout для ответов позволяет передавать диагностику библиотеки прямо в CLI.
+type cosyWorker struct {
+	cmd     *exec.Cmd
+	input   io.WriteCloser
+	replies *json.Decoder
+}
+
+type cosyRequest struct {
+	Reference string `json:"reference"`
+	Text      string `json:"text"`
+	Output    string `json:"output"`
+	Adapter   string `json:"adapter"`
+}
+
+func (c *CosyRuntime) Loaded() bool { return c != nil && c.runner != nil }
+
+func (c *CosyRuntime) Close() {
+	if !c.Loaded() {
+		return
+	}
+	w := c.runner
+	c.runner = nil
+	// Освобождаем память сразу, в том числе если синтезатор не отвечает.
+	_ = w.cmd.Cancel()
+	_ = w.input.Close()
+	_ = w.cmd.Wait()
+}
+
+func cosyCPUThreads() (int, error) {
+	value := os.Getenv("GAME_DUBBING_COSY_CPU_THREADS")
+	if value == "" {
+		available := runtime.GOMAXPROCS(0)
+		if available >= 12 {
+			return 6, nil
+		}
+		return min(3, available), nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > 256 {
+		return 0, fmt.Errorf("GAME_DUBBING_COSY_CPU_THREADS: укажите число от 1 до 256")
+	}
+	return n, nil
+}
+
+func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
+	device := DeviceFrom(ctx).Speech()
+	threads := 3
+	env := c.vars()
+	if device == CPU {
+		var err error
+		threads, err = cosyCPUThreads()
+		if err != nil {
+			return err
+		}
+		env = append(env, "CUDA_VISIBLE_DEVICES=", "OMP_NUM_THREADS="+strconv.Itoa(threads), "MKL_NUM_THREADS="+strconv.Itoa(threads))
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-u", "-c", cosyScript, "serve", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10))
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stderr = activity.Stderr(ctx)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		input.Close()
+		return err
+	}
+	activity.Printf(ctx, "Загрузка CosyVoice 3 · %s · потоков CPU: %d\n", device, threads)
+	if err = cmd.Start(); err != nil {
+		input.Close()
+		output.Close()
+		return err
+	}
+	c.runner = &cosyWorker{cmd, input, json.NewDecoder(output)}
+	return c.runner.reply()
+}
+
+func (w *cosyWorker) reply() error {
+	var r struct {
+		Ready, OOM, Unavailable bool
+		Error                   string
+	}
+	if err := w.replies.Decode(&r); err != nil {
+		return fmt.Errorf("ответ процесса CosyVoice: %w", err)
+	}
+	if r.OOM {
+		return fmt.Errorf("%w: %s", ErrCosyVRAM, r.Error)
+	}
+	if r.Unavailable {
+		return fmt.Errorf("%w: %s", ErrDeviceUnavailable, r.Error)
+	}
+	if !r.Ready {
+		return fmt.Errorf("синтезатор CosyVoice: %s", r.Error)
+	}
+	return nil
+}
+
+func (c *CosyRuntime) request(ctx context.Context, budget uint64, req cosyRequest) (err error) {
+	defer func() {
+		if err != nil {
+			c.Close()
+			if ctx.Err() != nil {
+				err = context.Cause(ctx)
+			}
+		}
+	}()
+	if !c.Loaded() {
+		if err := c.startWorker(ctx, budget); err != nil {
+			return err
+		}
+	}
+	w := c.runner
+	// У последующих реплик может быть собственная отмена.
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = w.cmd.Cancel(); close(stopped) })
+	defer func() {
+		if !stop() {
+			<-stopped
+			err = context.Cause(ctx)
+		}
+	}()
+	if err := json.NewEncoder(w.input).Encode(req); err != nil {
+		return err
+	}
+	return w.reply()
+}

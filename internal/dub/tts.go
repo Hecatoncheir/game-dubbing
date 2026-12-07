@@ -2,6 +2,7 @@ package dub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -29,6 +30,13 @@ func (e ttsEngine) String() string {
 		return "Silero TTS + OpenVoice V2"
 	}
 	return "CosyVoice 3"
+}
+
+func (e ttsEngine) defaultDevice() models.Device {
+	if e == cosyVoice {
+		return models.CosyAuto
+	}
+	return models.Hybrid
 }
 
 type engineKey struct{}
@@ -94,21 +102,88 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 	case qwenTTS:
 		return p.synthesizeQwen(ctx, character, o, dir, reference, adapter, mode)
 	}
-	if p.cosy == nil {
-		runtime, err := models.PrepareCosy(ctx)
-		if err != nil {
-			return "", err
-		}
-		p.cosy = runtime
-	}
 	prompt := cosyBreathing(cosyPrompt(o.text), o.subtitle)
 	activity.Printf(ctx, "CosyVoice 3 · %s · %s · текст для синтеза: «%s»\n", character, mode, prompt)
-	budget, err := speechBudget(ctx, 4096*mib, 512*mib, "Озвучка CosyVoice 3")
-	if err != nil {
-		return "", err
-	}
 	out := filepath.Join(dir, "cosy.wav")
-	return out, p.cosy.Synthesize(ctx, reference, prompt, out, adapter, budget)
+	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter)
+}
+
+func (p *profile) closeCosy() {
+	p.cosy.Close()
+	p.cosy = nil
+	if p.cosyGuard != nil {
+		p.cosyGuard.close()
+		p.cosyGuard = nil
+	}
+	p.cosyCPUOnly = false
+}
+
+func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter string) error {
+	return p.onCosyDevice(ctx, func(ctx context.Context) error {
+		return p.recordCosy(ctx, reference, text, out, adapter)
+	})
+}
+
+func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter string) error {
+	minimum := uint64(4096 * mib)
+	if p.cosy.Loaded() {
+		minimum = 512 * mib
+	}
+	g, _ := ctx.Value(vramKey{}).(*vramGuard)
+	if g != nil {
+		g.evictCosy = nil
+	}
+	budget, err := speechBudget(ctx, minimum, 512*mib, "Озвучка CosyVoice 3")
+	if err != nil {
+		return err
+	}
+	if p.cosy == nil {
+		p.cosy, err = models.PrepareCosy(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	err = p.cosy.Synthesize(ctx, reference, text, out, adapter, budget)
+	if err == nil && g != nil && p.cosyGuard == nil {
+		g.evictCosy = p.closeCosy
+	}
+	return err
+}
+
+func (p *profile) onCosyDevice(ctx context.Context, run func(context.Context) error) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+
+	if models.DeviceFrom(ctx) != models.CosyAuto {
+		return run(ctx)
+	}
+	if p.cosyCPUOnly {
+		return run(models.WithDevice(ctx, models.CPU))
+	}
+	if _, err := desktopReserve(); err != nil {
+		return err
+	}
+	if p.cosyGuard == nil {
+		p.cosyGuard = newVRAMGuard(models.WithDevice(ctx, models.GPU))
+	}
+	err := context.Cause(p.cosyGuard.ctx)
+	if err == nil {
+		err = run(p.cosyGuard.ctx)
+		if cause := context.Cause(p.cosyGuard.ctx); cause != nil && (err == nil || activity.Canceled(err)) {
+			err = cause
+		}
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if !errors.Is(err, models.ErrDeviceUnavailable) && !errors.Is(err, models.ErrCosyVRAM) {
+		return err
+	}
+	p.closeCosy()
+	p.cosyCPUOnly = true
+	activity.Printf(ctx, "CosyVoice 3 переходит на CPU до конца операции · %v\n", err)
+	return run(models.WithDevice(ctx, models.CPU))
 }
 
 func (p *profile) synthesizeQwen(ctx context.Context, character string, o options, dir, reference, adapter, mode string) (string, error) {

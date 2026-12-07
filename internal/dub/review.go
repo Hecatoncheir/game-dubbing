@@ -207,6 +207,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 			return err
 		}
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
+			defer p.closeCosy()
 			if err := p.prepareTakeAdapters(ctx, item.line.Character); err != nil {
 				return err
 			}

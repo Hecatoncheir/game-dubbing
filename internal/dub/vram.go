@@ -118,6 +118,7 @@ type vramKey struct{}
 
 type vramGuard struct {
 	// Эти поля использует только последовательный поток обработки реплик.
+	evictCosy func()
 	speech    *recorder
 	chatUntil time.Time
 	read      func(context.Context) ([]gpuReading, error)
@@ -130,14 +131,10 @@ func withVRAM(ctx context.Context, work func(context.Context) error) error {
 	if models.DeviceFrom(ctx) != models.GPU {
 		return work(ctx)
 	}
-	ctx, stop := context.WithCancelCause(ctx)
-	g := &vramGuard{ctx: ctx, stop: stop, read: nvidiaReadings}
-	err := work(context.WithValue(ctx, vramKey{}, g))
-	stop(nil)
-	if g.done != nil {
-		<-g.done
-	}
-	if cause := context.Cause(ctx); errors.Is(cause, errVRAM) {
+	g := newVRAMGuard(ctx)
+	err := work(g.ctx)
+	g.close()
+	if cause := context.Cause(g.ctx); errors.Is(cause, errVRAM) {
 		if err == nil || activity.Canceled(err) {
 			return cause
 		}
@@ -146,6 +143,20 @@ func withVRAM(ctx context.Context, work func(context.Context) error) error {
 		}
 	}
 	return err
+}
+
+func newVRAMGuard(parent context.Context) *vramGuard {
+	ctx, stop := context.WithCancelCause(parent)
+	g := &vramGuard{stop: stop, read: nvidiaReadings}
+	g.ctx = context.WithValue(ctx, vramKey{}, g)
+	return g
+}
+
+func (g *vramGuard) close() {
+	g.stop(nil)
+	if g.done != nil {
+		<-g.done
+	}
 }
 
 func (g *vramGuard) budget(ctx context.Context, need uint64, phase string) (uint64, error) {
@@ -193,6 +204,12 @@ func gpuBudget(ctx context.Context, need uint64, phase string) (uint64, error) {
 		return (&vramGuard{read: nvidiaReadings}).budget(ctx, need, phase)
 	}
 	budget, err := g.budget(ctx, need, phase)
+	if err != nil && g.evictCosy != nil && ctx.Err() == nil {
+		activity.Printf(ctx, "Освобождаю CosyVoice перед этапом «%s»\n", phase)
+		g.evictCosy()
+		g.evictCosy = nil
+		budget, err = g.budget(ctx, need, phase)
+	}
 	if err != nil {
 		return 0, err
 	}
