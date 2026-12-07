@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"game-dubbing/internal/activity"
 )
@@ -168,9 +167,9 @@ func faithfulAdaptation(ctx context.Context, subtitle, text string) (bool, error
 	if changesAddress(subtitle, text) {
 		return false, nil
 	}
-	const rules = "Сверь русский субтитр и предложенный дубль по смыслу. Длительность уже проверена. В поле verdict верни только да или нет. Да — если сохранены факты, имена, числа, отрицания, тон, адресат и форма обращения (ты/вы, один человек/группа). Допустимы более краткая фраза, запись чисел словами и удаление непроизносимых ремарок. Нет — если есть новая мысль, потеря смысла или смена лица/обращения."
+	const rules = "Сверь русский субтитр и предложенный дубль по смыслу. Длительность уже проверена. В поле verdict верни только да или нет. Да — если сохранены факты, имена, числа, отрицания, тон, адресат и форма обращения (ты/вы, один человек/группа). Допустимы более краткая фраза, запись чисел словами и удаление непроизносимых ремарок. Нет — если исчезли действие, предмет просьбы, условие, отрицание или часть сообщения, поменялся адресат или появилась новая мысль. Одного общего слова недостаточно для совпадения смысла. При сомнении верни нет."
 	activity.Action(ctx, "GigaChat сверяет смысл и форму обращения")
-	content, err := requestChatField(ctx, "verdict", rules, "Субтитр: "+subtitle+"\nПредложенный дубль: "+text, 42)
+	content, err := requestChatField(ctx, "verdict", rules, "Субтитр: "+subtitle+"\nПредложенный дубль: "+text, 42, "да", "нет")
 	if err != nil {
 		return false, err
 	}
@@ -212,6 +211,30 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 			seen[subtitle], seen[take.text] = true, true
 		}
 	}
+	// Даже после удачной пробы другой формулировки возвращаемся именно к исходной.
+	original := best
+	spokenSubtitle := subtitle
+	if hasDirections {
+		spokenSubtitle = strings.Join(strings.Fields(subtitleDirection.ReplaceAllString(subtitle, " ")), " ")
+	}
+	fallback := func(reason string) (timedPhrase, error) {
+		if hasDirections && original.text == "" && spokenSubtitle != "" && !strings.ContainsAny(spokenSubtitle, "()[]{}") {
+			take, err := measure(spokenSubtitle)
+			if err != nil && !errors.Is(err, errPronunciation) {
+				return timedPhrase{}, err
+			}
+			if err == nil {
+				original = take
+			}
+		}
+		if original.text != "" {
+			activity.Printf(ctx, "Использую исходный субтитр: %s.\n", reason)
+		}
+		return original, nil
+	}
+	if spokenSubtitle == "" {
+		return timedPhrase{}, errors.New("в исходном субтитре есть только ремарка, без произносимого текста")
+	}
 	base := fmt.Sprintf("Русский субтитр: %s\nДлительность оригинала: %.3f с.", subtitle, target)
 	var feedback string
 	for attempt := 0; attempt < 3; attempt++ {
@@ -226,17 +249,15 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 		}
 		var reply struct{ Line string }
 		err = json.Unmarshal([]byte(content), &reply)
-		reply.Line = cleanSpeechMarkup(reply.Line)
-		if err != nil || strings.ContainsAny(reply.Line, "()[]{}`\n\r") || strings.IndexFunc(reply.Line, func(r rune) bool { return unicode.In(r, unicode.Cyrillic) }) < 0 {
-			feedback = "\nПредыдущий ответ отклонён. Верни одну русскую реплику без ремарок."
-			continue
+		text := cleanSpeechMarkup(reply.Line)
+		problem := adaptationProblem(spokenSubtitle, text)
+		if err != nil {
+			problem = "не удалось прочитать ответ модели"
 		}
-		text := strings.TrimSpace(reply.Line)
-		if addsNumber(subtitle, text) {
-			feedback = "\nПредыдущий вариант содержит постороннее число. Не включай в реплику замеры времени или число слогов."
-			continue
-		}
-		if !seen[text] {
+		switch {
+		case problem == "" && seen[text]:
+			feedback = "\nЭтот вариант уже измерен. Попробуй другую формулировку с тем же смыслом."
+		case problem == "":
 			take, err := measure(text)
 			if errors.Is(err, errPronunciation) {
 				feedback = "\nVosk не смог прочитать предложенный вариант. Запиши произношение русскими словами."
@@ -245,21 +266,27 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 			if err != nil {
 				return best, err
 			}
+			seen[text], seen[take.text] = true, true
+			feedback = fmt.Sprintf("\nПоследняя проба: «%s» — %.3f с. Предложи другой вариант ближе к длительности оригинала.", withoutStress(take.text), take.seconds)
 			if best.text == "" || math.Abs(take.seconds-target) < math.Abs(best.seconds-target) {
 				ok, err := faithfulAdaptation(ctx, subtitle, take.text)
 				if err != nil {
 					return best, err
 				}
-				if !ok {
-					feedback = "\nПредыдущий вариант «" + text + "» отклонён. Сохрани смысл и исходную форму обращения."
-					continue
+				if ok {
+					best = take
+				} else {
+					problem = "сохранение смысла и формы обращения не подтверждено"
 				}
-				best = take
 			}
-			seen[text], seen[take.text] = true, true
-			feedback = fmt.Sprintf("\nПоследняя проба: «%s» — %.3f с. Предложи другой вариант ближе к длительности оригинала.", withoutStress(take.text), take.seconds)
-		} else {
-			feedback = "\nЭтот вариант уже измерен. Попробуй другую формулировку с тем же смыслом."
+		}
+		if problem != "" {
+			safe, err := fallback(problem)
+			if err != nil || safe.text != "" {
+				return safe, err
+			}
+			feedback = "\nПредыдущий вариант отклонён: " + problem + ". Сохрани произносимый текст исходного субтитра."
+			continue
 		}
 		if math.Abs(best.seconds/target-1) <= timingTolerance {
 			break

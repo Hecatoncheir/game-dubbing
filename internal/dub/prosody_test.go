@@ -195,6 +195,46 @@ func TestRhythmMatchesPausesAndPreservesBudget(t *testing.T) {
 	}
 }
 
+func TestMatchWordPausesWithDifferentCounts(t *testing.T) {
+	original := phrasing{span{0, 1900}, []span{{350, 600}, {1050, 1450}}}
+	dub := phrasing{span{0, 1550}, []span{{350, 450}, {610, 710}, {1000, 1100}}}
+	in, out := matchPhrases(original, dub, "Now take me to the door", "Теперь проводи меня до двери", 1000)
+	if !slices.Equal(in, []span{{0, 350}, {450, 1000}, {1100, 1550}}) ||
+		!slices.Equal(out, []span{{0, 350}, {600, 1050}, {1450, 1900}}) {
+		t.Fatal(in, out)
+	}
+	// Два одинаково близких русских промежутка оставляем в исходном виде.
+	original = phrasing{span{0, 1200}, []span{{500, 700}}}
+	dub = phrasing{span{0, 1200}, []span{{470, 570}, {630, 730}}}
+	in, _ = matchPhrases(original, dub, "Stay with me", "Побудь со мной", 1000)
+	if len(in) != 1 {
+		t.Fatal(in)
+	}
+}
+
+func TestPlacePausesWithLimitedTime(t *testing.T) {
+	const frames = 1450
+	src := pcm16{channels: 1, rate: 1000, samples: make([]byte, 1360*2)}
+	in := []span{{0, 320}, {440, 780}, {900, 1280}}
+	out := []span{{0, 280}, {480, 720}, {1080, 1450}}
+	for _, part := range in {
+		for j := part.start; j < part.end; j++ {
+			le.PutUint16(src.samples[2*j:], 1000)
+		}
+	}
+	got, ok := placePauses(context.Background(), src, in, out, frames)
+	if !ok || got.frames() != frames {
+		t.Fatal("не удалось разместить короткую запись")
+	}
+	// Для пауз осталось 410 мс. Дополнительные 170 мс делятся как 80:240.
+	for j := 0; j < frames; j++ {
+		voice := j < 320 || (j >= 483 && j < 823) || j >= 1070
+		if (le.Uint16(got.samples[2*j:]) != 0) != voice {
+			t.Fatalf("неожиданная граница речи у отсчёта %d", j)
+		}
+	}
+}
+
 func TestZipContainsOnlyGameTargets(t *testing.T) {
 	p := shutdownProfile(t)
 	wav := p.file(p.Paths.Translate, "s/one.wav")

@@ -25,7 +25,7 @@ type phrasing struct {
 	pauses []span
 }
 
-func detectPhrasing(ctx context.Context, path string, frames, rate int) (phrasing, error) {
+func detectPhrasing(ctx context.Context, path string, frames, rate, minPauseMS int) (phrasing, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-af", "asetpts=PTS-STARTPTS,silencedetect=noise=-38dB:d=0.075,ametadata=mode=print:file=-", "-f", "null", "-")
 	cmd.Stderr = activity.Stderr(ctx)
 	data, err := cmd.Output()
@@ -39,7 +39,7 @@ func detectPhrasing(ctx context.Context, path string, frames, rate int) (phrasin
 			p.speech.start = end
 		} else if end == frames {
 			p.speech.end = start
-		} else if end-start >= rate*16/100 {
+		} else if end-start >= rate*minPauseMS/1000 {
 			p.pauses = append(p.pauses, span{start, end})
 		}
 	}
@@ -210,24 +210,85 @@ func matchPhrases(original, dub phrasing, english, russian string, rate int) ([]
 	if english == "" {
 		a = b
 	}
+	in, out := []span{dub.speech}, []span{original.speech}
 	if len(a) == len(b) && len(b) > 0 {
 		src, dst := dub.phrases(b, rate), original.phrases(a, rate)
 		if len(src) > 0 && len(dst) > 0 {
-			return src, dst
+			in, out = src, dst
 		}
 	}
-	// Внутри одной фразы также может быть выразительная пауза без знака препинания.
-	if len(a)+len(b) == 0 && len(original.pauses) == len(dub.pauses) && len(dub.pauses) > 0 {
-		var cuts []float64
-		for _, g := range dub.pauses {
-			cuts = append(cuts, float64((g.start+g.end)/2-dub.speech.start)/float64(dub.speech.length()))
-		}
-		src, dst := dub.phrases(cuts, rate), original.phrases(cuts, rate)
-		if len(src) > 0 && len(dst) > 0 {
-			return src, dst
+	if len(in) == 1 {
+		if orig, gap, ok := finalEllipsisGap(original, dub, english, russian, rate); ok {
+			in = []span{{dub.speech.start, gap.start}, {gap.end, dub.speech.end}}
+			out = []span{{original.speech.start, orig.start}, {orig.end, original.speech.end}}
 		}
 	}
-	return []span{dub.speech}, []span{original.speech}
+	if len(strings.Fields(english)) == 1 || len(strings.Fields(russian)) == 1 {
+		return in, out
+	}
+	var src, dst []span
+	for i, part := range in {
+		from, to := part.start, out[i].start
+		rus := pausePositions(dub.pauses, part, rate)
+		orig := pausePositions(original.pauses, out[i], rate)
+		for j, pause := range orig {
+			k := nearestPause(rus, pause.position)
+			if k < 0 || nearestPause(orig, rus[k].position) != j ||
+				rus[k].start-from < rate/8 || pause.start-to < rate/8 {
+				continue
+			}
+			src = append(src, span{from, rus[k].start})
+			dst = append(dst, span{to, pause.start})
+			from, to = rus[k].end, pause.end
+		}
+		src, dst = append(src, span{from, part.end}), append(dst, span{to, out[i].end})
+	}
+	return src, dst
+}
+
+type locatedPause struct {
+	span
+	position float64
+}
+
+// Положение внутри фразы считаем по звучащему времени, исключая тишину.
+func pausePositions(pauses []span, part span, rate int) []locatedPause {
+	var located []locatedPause
+	quiet := 0
+	for _, gap := range pauses {
+		if gap.start < part.start || gap.end > part.end {
+			continue
+		}
+		voiced := gap.start - part.start - quiet
+		located = append(located, locatedPause{gap, float64(voiced)})
+		quiet += gap.length()
+	}
+	voiced := part.length() - quiet
+	usable := located[:0]
+	for _, p := range located {
+		if p.position >= float64(rate)/8 && float64(voiced)-p.position >= float64(rate)/8 {
+			p.position /= float64(voiced)
+			usable = append(usable, p)
+		}
+	}
+	return usable
+}
+
+// Используем ближайшую паузу, только если вторая заметно дальше.
+func nearestPause(pauses []locatedPause, position float64) int {
+	best, second, index := 1., 1., -1
+	for i, p := range pauses {
+		d := math.Abs(position - p.position)
+		if d < best {
+			second, best, index = best, d, i
+		} else if d < second {
+			second = d
+		}
+	}
+	if best > 0.085 || second-best < 0.025 {
+		return -1
+	}
+	return index
 }
 
 // Сохраняем суммарное время речи и длительности пауз. Если перевод одной части
@@ -307,49 +368,79 @@ func readWave(path string) (pcm16, error) {
 	return readPCM16(raw)
 }
 
-// Вставляем тишину перед первой фразой и в середину совпавших пауз.
-// Сдвиг может только расти: каждый исходный отсчёт дубля сохраняется.
-func padPhrases(src pcm16, in, out []span, frames int, matchDuration bool) pcm16 {
-	stride := 2 * src.channels
-	result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
-	spare := frames - src.frames()
-	from, shift := 0, 0
-	for i := range in {
-		cut := 0
+// При изменении тишины оставляем её края у обоих соседних слов.
+func copyQuiet(dst, source []byte, stride int) {
+	n := min(len(dst), len(source))
+	left := n / stride / 2 * stride
+	copy(dst[:left], source[:left])
+	copy(dst[len(dst)-(n-left):], source[len(source)-(n-left):])
+}
+
+func phraseGap(parts []span, i int) int { return parts[i].start - parts[i-1].end }
+
+func logPause(ctx context.Context, i, original, before, after, rate int) {
+	activity.Printf(ctx, "Пауза %d · оригинал %.3f с · дубль %.3f → %.3f с\n", i, float64(original)/float64(rate), float64(before)/float64(rate), float64(after)/float64(rate))
+}
+
+// Размещаем речь в естественном темпе. При нехватке времени делим доступную
+// тишину между удлиняемыми паузами пропорционально нужной им добавке.
+func placePauses(ctx context.Context, src pcm16, in, out []span, frames int) (pcm16, bool) {
+	available, desired, common := frames, 0, 0
+	for i, part := range in {
+		available -= part.length()
 		if i > 0 {
-			cut = (in[i-1].end + in[i].start) / 2
-		}
-		copy(result.samples[(from+shift)*stride:], src.samples[from*stride:cut*stride])
-		from = cut
-		if matchDuration && i > 0 {
-			delta := (out[i].start - out[i-1].end) - (in[i].start - in[i-1].end)
-			shift = min(spare, shift+max(0, delta))
-		} else {
-			shift = min(spare, max(shift, out[i].start-in[i].start))
+			want := phraseGap(out, i)
+			desired += want
+			common += min(want, phraseGap(in, i))
 		}
 	}
-	copy(result.samples[(from+shift)*stride:], src.samples[from*stride:])
-	return result
+	if available < common || (src.frames() > frames && available < desired) {
+		return pcm16{}, false
+	}
+	stride := 2 * src.channels
+	result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
+	pos := min(out[0].start, max(0, available-desired))
+	copyQuiet(result.samples[:pos*stride], src.samples[:in[0].start*stride], stride)
+	extra, allocated := 0, 0
+	for i, part := range in {
+		if i > 0 {
+			before, want := phraseGap(in, i), phraseGap(out, i)
+			gap := want
+			if desired > available {
+				base := min(before, want)
+				extra += want - base
+				total := int(math.Round(float64(extra) / float64(desired-common) * float64(available-common)))
+				gap, allocated = base+total-allocated, total
+			}
+			copyQuiet(result.samples[pos*stride:(pos+gap)*stride], src.samples[in[i-1].end*stride:part.start*stride], stride)
+			logPause(ctx, i, want, before, gap, src.rate)
+			pos += gap
+		}
+		copy(result.samples[pos*stride:], src.samples[part.start*stride:part.end*stride])
+		pos += part.length()
+	}
+	copyQuiet(result.samples[pos*stride:], src.samples[in[len(in)-1].end*stride:], stride)
+	return result, true
 }
 
 func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavInfo, o options, dir, output string) error {
 	in, out := matchPhrases(original, dub, o.english, o.text, ref.Rate)
-	partial := false
-	if len(in) == 1 {
-		if orig, gap, ok := finalEllipsisGap(original, dub, o.english, o.text, ref.Rate); ok {
-			in = []span{{dub.speech.start, gap.start}, {gap.end, dub.speech.end}}
-			out = []span{{original.speech.start, orig.start}, {orig.end, original.speech.end}}
-			partial = true
-			activity.Printf(ctx, "Пауза перед заключительной фразой: оригинал %.3f с, дубль до подгонки %.3f с.\n", float64(orig.length())/float64(ref.Rate), float64(gap.length())/float64(ref.Rate))
+	frames := int(ref.Frames)
+	if len(in) > 1 {
+		if result, ok := placePauses(ctx, src, in, out, frames); ok {
+			return writePCM(output, result)
 		}
-	}
-	if src.frames() < int(ref.Frames) {
-		return writePCM(output, padPhrases(src, in, out, int(ref.Frames), partial))
+	} else if src.frames() <= frames {
+		stride := 2 * src.channels
+		result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
+		shift := min(frames-src.frames(), max(0, out[0].start-in[0].start))
+		copy(result.samples[shift*stride:], src.samples)
+		return writePCM(output, result)
 	}
 	// Оставляем несколько миллисекунд затухающего звука возле тихих согласных.
-	for i := range in {
-		in[i].start = max(0, in[i].start-ref.Rate/125)
-		in[i].end = min(src.frames(), in[i].end+ref.Rate/125)
+	if len(in) == 1 {
+		in[0].start = max(0, in[0].start-ref.Rate/125)
+		in[0].end = min(src.frames(), in[0].end+ref.Rate/125)
 	}
 	sizes := balanceSpeech(in, out)
 	result := pcm16{src.channels, src.rate, make([]byte, int(ref.Frames)*2*src.channels)}
@@ -359,7 +450,11 @@ func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 			return err
 		}
 		if i > 0 {
-			next += out[i].start - out[i-1].end
+			gap := phraseGap(out, i)
+			stride := 2 * src.channels
+			copyQuiet(result.samples[next*stride:(next+gap)*stride], src.samples[in[i-1].end*stride:s.start*stride], stride)
+			logPause(ctx, i, gap, phraseGap(in, i), gap, ref.Rate)
+			next += gap
 		}
 		take := src
 		take.samples = src.samples[s.start*2*src.channels : s.end*2*src.channels]

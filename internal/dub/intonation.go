@@ -175,14 +175,7 @@ func voiceCenter(track []voiceFrame) voiceChange {
 
 func contourParts(original, dub []voiceFrame, english, russian string) ([]span, []span) {
 	ref, dst := contourPhrasing(original), contourPhrasing(dub)
-	in, out := matchPhrases(ref, dst, english, russian, contourRate)
-	if len(in) == 1 {
-		if a, b, ok := finalEllipsisGap(ref, dst, english, russian, contourRate); ok {
-			in = []span{{dst.speech.start, b.start}, {b.end, dst.speech.end}}
-			out = []span{{ref.speech.start, a.start}, {a.end, ref.speech.end}}
-		}
-	}
-	return in, out
+	return matchPhrases(ref, dst, english, russian, contourRate)
 }
 func intonationMap(original, dub []voiceFrame, in, out []span) []voiceChange {
 	refCenter, dubCenter := voiceCenter(original), voiceCenter(dub)

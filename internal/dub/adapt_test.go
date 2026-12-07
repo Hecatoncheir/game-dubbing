@@ -2,6 +2,7 @@ package dub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func TestAdaptSubtitleMeasuresCandidates(t *testing.T) {
 }
 
 func TestAdaptationPreservesMeaningAndAddress(t *testing.T) {
-	fieldReplies(t, "line", `{"line":"Соберись."}`, `{"line":"Уходите."}`, `{"verdict":"нет"}`, `{"line":"Соберитесь."}`, `{"verdict":"да"}`)
+	fieldReplies(t, "line", `{"line":"Соберись."}`)
 	measure := func(text string) (timedPhrase, error) {
 		if text == "Давайте, соберитесь." {
 			return timedPhrase{text: text, seconds: 2.5}, nil
@@ -33,7 +34,7 @@ func TestAdaptationPreservesMeaningAndAddress(t *testing.T) {
 		return timedPhrase{text: text, seconds: 1}, nil
 	}
 	got, err := adaptSubtitle(context.Background(), "Давайте, соберитесь.", adaptWording, 1, measure)
-	if err != nil || got.text != "Соберитесь." {
+	if err != nil || got.text != "Давайте, соберитесь." {
 		t.Fatal(got, err)
 	}
 }
@@ -171,5 +172,68 @@ func TestAdaptationStripsModelMarkupBeforeTiming(t *testing.T) {
 	})
 	if err != nil || got.text != "Вижу Сайлент Хилл!" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestInvalidAdaptationUsesSourceBeforeSynthesis(t *testing.T) {
+	for _, tc := range []struct{ source, candidate string }{
+		{"Ага.", "Ага,»,"},
+		{"Ага, погнали по новой.", "Ага, поехали»,"},
+		{"Ага, погнали по новой.", "Ага, поехали»."},
+		{"Ага, погнали по новой.", "#Поехали!"},
+		{"Что?", "Что?,"},
+		{"Что?", "Что!!!"},
+		{"Как скажешь.", "Скажешь."},
+		{"Дай разберусь.", "Дай."},
+		{"Не трогай эти часы.", "Трогай эти часы."},
+	} {
+		t.Run(tc.candidate, func(t *testing.T) {
+			reply, err := json.Marshal(map[string]string{"line": tc.candidate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fieldReplies(t, "line", string(reply))
+			got, err := adaptSubtitle(context.Background(), tc.source, preferOfficial, 1, func(text string) (timedPhrase, error) {
+				if text != tc.source {
+					t.Fatalf("повреждённая фраза попала в Vosk: %q", text)
+				}
+				return timedPhrase{text: text, seconds: 2, voice: []float32{0.25}}, nil
+			})
+			if err != nil || got.text != tc.source || got.seconds != 2 || len(got.voice) != 1 {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+func TestRejectedMeaningRestoresOriginalAfterBetterCandidate(t *testing.T) {
+	const source = "Останься у двери и жди меня."
+	fieldReplies(t, "line", `{"line":"Жди меня у двери."}`, `{"verdict":"да"}`, `{"line":"Иди к двери."}`, `{"verdict":"нет"}`)
+	got, err := adaptSubtitle(context.Background(), source, preferOfficial, 1, func(text string) (timedPhrase, error) {
+		return timedPhrase{text: text, seconds: map[string]float64{source: 3, "Жди меня у двери.": 2, "Иди к двери.": 1}[text]}, nil
+	})
+	if err != nil || got.text != source {
+		t.Fatal(got, err)
+	}
+}
+
+func TestRejectedAdaptationOmitsStageDirectionFromFallback(t *testing.T) {
+	fieldReplies(t, "line", `{"line":"Помоги»,."}`)
+	got, err := adaptSubtitle(context.Background(), "(Шёпотом.) Помоги мне.", preferOfficial, 1, func(text string) (timedPhrase, error) {
+		if text != "Помоги мне." {
+			t.Fatalf("в пробу попал неверный текст: %q", text)
+		}
+		return timedPhrase{text: text, seconds: 1.5}, nil
+	})
+	if err != nil || got.text != "Помоги мне." {
+		t.Fatal(got, err)
+	}
+}
+
+func TestOrdinarySpeechPunctuationAllowed(t *testing.T) {
+	for _, text := range []string{"Серьёзно?!", "Он сказал: «Давай, идём!»", "Ну... может быть.", "Он сказал: «Это „Привет“!»"} {
+		if problem := adaptationProblem("Он что-то сказал.", text); problem != "" {
+			t.Errorf("%q: %s", text, problem)
+		}
 	}
 }
