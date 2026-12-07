@@ -38,6 +38,7 @@ type runProgress struct {
 	history                          []string
 	part                             string
 	partCount                        count
+	selection                        *activity.LoRASelection
 	firstCount                       int
 	firstSample, lastSample          time.Time
 }
@@ -122,6 +123,7 @@ func (r *runProgress) update(e activity.Event, now time.Time) {
 	if e.Game != "" {
 		r.game, r.stage, r.item = e.Game, "", ""
 		r.itemStarted = time.Time{}
+		r.selection = nil
 	}
 	if e.Stage != "" {
 		key := workKey{r.game, e.Stage}
@@ -137,6 +139,9 @@ func (r *runProgress) update(e activity.Event, now time.Time) {
 			r.action = ""
 			r.part, r.partCount = "", count{}
 		}
+		if r.stage != e.Stage || e.Item != r.item {
+			r.selection = nil
+		}
 		r.stage, r.item, r.itemStarted = e.Stage, e.Item, time.Time{}
 		if e.Item != "" {
 			r.itemStarted = now
@@ -145,6 +150,9 @@ func (r *runProgress) update(e activity.Event, now time.Time) {
 	r.note(e.Message)
 	if r.stage != loraStage {
 		return
+	}
+	if e.LoRA != nil {
+		r.selection = e.LoRA
 	}
 	switch {
 	case e.Stage == "" && e.Total > 0:
@@ -399,6 +407,16 @@ func (j *liveJob) lines(width, height int, now time.Time) []string {
 	}
 	if j.item != "" {
 		addDetail(j.item, 2)
+	}
+	if j.selection != nil {
+		counters := j.selection.String()
+		if ansi.StringWidth(counters) <= detailWidth {
+			details = append(details, counters)
+		} else {
+			for _, label := range j.selection.Labels() {
+				addDetail(label, 2)
+			}
+		}
 	}
 	if j.err != nil && !j.stopping {
 		if s := recoverableShortfall(j.err); s != nil {

@@ -157,3 +157,24 @@ func TestExitViewShowsCurrentCharacterProgress(t *testing.T) {
 		t.Fatal(view)
 	}
 }
+
+func TestLiveLoRACountsSurviveModelMessagesAndReset(t *testing.T) {
+	j := liveJob{runProgress: newRunProgress("LoRA", "lora", nil)}
+	now := j.started
+	j.update(activity.Event{Stage: loraStage, Item: "hero"}, now)
+	s := activity.LoRASelection{Found: 240, Candidates: 104, Accepted: 17, Limit: maxCosyClips}
+	j.update(activity.Event{LoRA: &s, Done: 27, Total: 104}, now)
+	j.update(activity.Event{Message: "Проход 1/3"}, now)
+	for _, width := range []int{34, 96} {
+		view := strings.Join(j.lines(width, 20, now), "\n")
+		for _, label := range []string{"Найдено 240", "104", "Принято 17/800", "Проход 1/3"} {
+			if !strings.Contains(view, label) {
+				t.Fatalf("нет %q в окне %d:\n%s", label, width, view)
+			}
+		}
+	}
+	j.update(activity.Event{Stage: loraStage, Item: "other"}, now)
+	if j.selection != nil {
+		t.Fatal("чужие счётчики при смене персонажа")
+	}
+}

@@ -313,7 +313,11 @@ func (s *jobReport) observe(e activity.Event) {
 		s.LastRetry = e.Message
 	}
 	if e.Message != "" {
-		s.Recent = append(s.Recent, e.Message)
+		message := e.Message
+		if e.LoRA != nil {
+			message += " · " + e.LoRA.String()
+		}
+		s.Recent = append(s.Recent, message)
 		if len(s.Recent) > 15 {
 			s.Recent = s.Recent[1:]
 		}

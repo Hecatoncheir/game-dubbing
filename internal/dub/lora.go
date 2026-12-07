@@ -524,6 +524,8 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 				return s, err
 			}
 		}
+	} else if p.engine == cosyVoice {
+		p.cosySelection(name).Report(ctx, 0, name+" · Недостаточно исходных записей для отбора")
 	}
 	if err = ctx.Err(); err != nil {
 		return s, err

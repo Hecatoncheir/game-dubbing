@@ -270,7 +270,37 @@ func assignValidation(rows []corpusRow, previous []corpusRow) bool {
 	return true
 }
 
+// Прежние контрольные реплики проверяем первыми и только один раз.
+func cosyCandidateOrder(ids []string, byID map[string]voiceClip, previous []corpusRow) []string {
+	eligible := map[string]bool{}
+	for _, id := range ids {
+		if _, ok := byID[id]; ok {
+			eligible[id] = true
+		}
+	}
+	ordered := make([]string, 0, len(eligible))
+	for _, r := range previous {
+		if r.Validation && eligible[r.ID] && byID[r.ID].Hash == r.SHA {
+			ordered = append(ordered, r.ID)
+			delete(eligible, r.ID)
+		}
+	}
+	for _, id := range spreadClips(ids) {
+		if eligible[id] {
+			ordered = append(ordered, id)
+			delete(eligible, id)
+		}
+	}
+	return ordered
+}
+
+func (p *profile) cosySelection(name string) activity.LoRASelection {
+	return activity.LoRASelection{Found: p.cosySources[name].found, Candidates: -1, Limit: maxCosyClips}
+}
+
 func (p *profile) selectCosyRows(ctx context.Context, name string, c voiceCorpus, previous []corpusRow, tmp, cache string) ([]corpusRow, error) {
+	progress := p.cosySelection(name)
+	progress.Report(ctx, 0, name+" · Предварительный отбор")
 	ids, err := p.cosyClipOrder(ctx, name, c, tmp, cache)
 	if err != nil {
 		return nil, err
@@ -279,17 +309,8 @@ func (p *profile) selectCosyRows(ctx context.Context, name string, c voiceCorpus
 	for _, r := range c.clips {
 		byID[r.ID] = r
 	}
-	eligible := map[string]bool{}
-	for _, id := range ids {
-		eligible[id] = true
-	}
-	var pinned []string
-	for _, r := range previous {
-		if r.Validation && eligible[r.ID] && byID[r.ID].Hash == r.SHA {
-			pinned = append(pinned, r.ID)
-		}
-	}
-	ids = append(pinned, spreadClips(ids)...)
+	ids = cosyCandidateOrder(ids, byID, previous)
+	progress.Candidates = len(ids)
 	var asr transcriber
 	var rows []corpusRow
 	seen := map[string]bool{}
@@ -301,19 +322,21 @@ func (p *profile) selectCosyRows(ctx context.Context, name string, c voiceCorpus
 		seen[normalizedSpeech(refText)] = true
 	}
 	usedAudio := map[string]bool{}
+	checked := 0
 	for j, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		progress.Report(ctx, j, fmt.Sprintf("Сверка текста · кандидат %d/%d · %s", j+1, len(ids), id))
+		checked = j + 1
 		r := byID[id]
-		if r.ID == "" || usedAudio[r.Hash] {
+		if usedAudio[r.Hash] {
 			continue
 		}
 		usedAudio[r.Hash] = true
 		if seen[normalizedSpeech(r.Text)] && r.Text != "" {
 			continue
 		}
-		activity.Send(ctx, activity.Event{Message: fmt.Sprintf("Отбор · проверено %d/%d · принято %d · %s", j+1, len(ids), len(rows), id), Done: j + 1, Total: len(ids)})
 		text := r.Text
 		if !p.verifiedClip(r) {
 			memo := filepath.Join(cache, "texts", signature(cosyCorpusRecipe, r.Hash, p.SourceLanguage, text)+".json")
@@ -335,11 +358,13 @@ func (p *profile) selectCosyRows(ctx context.Context, name string, c voiceCorpus
 			continue
 		}
 		rows = append(rows, corpusRow{ID: id, SHA: r.Hash, Text: text, Seconds: r.Seconds})
+		progress.Accepted = len(rows)
 		seen[key] = true
 		if len(rows) == maxCosyClips {
 			break
 		}
 	}
+	progress.Report(ctx, checked, fmt.Sprintf("%s · Отбор завершён · проверено %d/%d", name, checked, len(ids)))
 	return rows, nil
 }
 
@@ -449,6 +474,7 @@ func (p *profile) improveCosy(ctx context.Context, name string) error {
 		}
 		if reason == "" && !enoughClips(len(c.clips), c.seconds) {
 			reason = "недостаточно исходных записей для улучшения"
+			p.cosySelection(n).Report(ctx, 0, n+" · "+reason)
 		}
 		if reason != "" {
 			next, err := p.saveCosyCheck(ctx, n, s, c.key, reason)

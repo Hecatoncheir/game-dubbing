@@ -17,16 +17,21 @@ type cosyCheck struct {
 	Result  string `json:"result"`
 }
 
+type cosySourceSet struct {
+	key   string
+	found int
+}
+
 func (p *profile) cosyChecked(name string) bool {
 	s := p.adapters[name]
-	return s.Check != nil && s.Check.Weights == s.AdapterSHA && s.Check.Sources != "" && s.Check.Sources == p.cosySources[name]
+	return s.Check != nil && s.Check.Weights == s.AdapterSHA && s.Check.Sources != "" && s.Check.Sources == p.cosySources[name].key
 }
 
 func (p *profile) saveCosyCheck(ctx context.Context, name string, s adapterState, input, reason string) (adapterState, error) {
 	if err := ctx.Err(); err != nil {
 		return s, err
 	}
-	s.Check = &cosyCheck{Sources: p.cosySources[name], Input: input, Weights: s.AdapterSHA, Result: reason}
+	s.Check = &cosyCheck{Sources: p.cosySources[name].key, Input: input, Weights: s.AdapterSHA, Result: reason}
 	return s, saveJSON(filepath.Join(p.adapterDir(name), "state.json"), s)
 }
 
@@ -78,12 +83,13 @@ func stampSource(path string) (sourceStamp, error) {
 	return sourceStamp{st.Ino, st.Size, st.Ctim}, nil
 }
 
-func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap map[string]bool) (map[string]string, error) {
+func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap map[string]bool) (map[string]cosySourceSet, error) {
 	type source struct {
 		Audio, Text sourceStamp
 		Cinema      bool
 	}
 	lines := map[string]map[string]source{}
+	found := map[string]int{}
 	for name := range wanted {
 		lines[name] = map[string]source{}
 	}
@@ -91,7 +97,7 @@ func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap ma
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !wanted[l.Character] || overlap[l.ID] || l.ID+".wav" == p.Characters[l.Character].Reference {
+		if !wanted[l.Character] {
 			continue
 		}
 		audio, err := stampSource(p.file(p.Paths.Original, l.ID+".wav"))
@@ -101,6 +107,10 @@ func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap ma
 		if audio == (sourceStamp{}) {
 			continue
 		}
+		found[l.Character]++
+		if overlap[l.ID] || l.ID+".wav" == p.Characters[l.Character].Reference {
+			continue
+		}
 		txt, err := stampSource(p.file(p.Paths.OriginalText, l.ID+".txt"))
 		if err != nil {
 			return nil, err
@@ -108,7 +118,7 @@ func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap ma
 		lines[l.Character][l.ID] = source{audio, txt, cinema[l.ID]}
 	}
 	refs := signature(cosyCorpusRecipe, p.SourceLanguage, p.qualityReferences())
-	keys := make(map[string]string, len(wanted))
+	keys := make(map[string]cosySourceSet, len(wanted))
 	for name := range wanted {
 		ref := p.Characters[name].Reference
 		audio, err := stampSource(p.file(p.Paths.Original, ref))
@@ -119,7 +129,7 @@ func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap ma
 		if err != nil {
 			return nil, err
 		}
-		keys[name] = signature(refs, ref, audio, text, lines[name])
+		keys[name] = cosySourceSet{key: signature(refs, ref, audio, text, lines[name]), found: found[name]}
 	}
 	return keys, nil
 }

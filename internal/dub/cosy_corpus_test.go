@@ -2,10 +2,13 @@ package dub
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"game-dubbing/internal/activity"
 )
 
 func TestCosyValidationAndEpisodeSelection(t *testing.T) {
@@ -45,6 +48,54 @@ func TestCosyValidationAndEpisodeSelection(t *testing.T) {
 	markOverlaps([]timelineClip{{Line: "one", Start: 5, End: 8}, {Line: "two", Start: 6, End: 9}, {Line: "three", Start: 9, End: 12}}, bad)
 	if !bad["one"] || !bad["two"] || bad["three"] {
 		t.Fatal(bad)
+	}
+}
+
+func TestCosySelectionProgress(t *testing.T) {
+	for _, candidates := range []int{0, 3, maxCosyClips + 5} {
+		p := newProfile(t.TempDir())
+		p.cosySources = map[string]cosySourceSet{"hero": {found: candidates + 10}}
+		p.Progress.Transcripts = map[string]transcriptState{}
+		c := voiceCorpus{key: "corpus"}
+		var ids []string
+		var previous []corpusRow
+		for i := range candidates {
+			id := fmt.Sprint(i)
+			text := "Line " + id
+			if i == 1 {
+				text = "Line 0" // Вторая запись той же фразы проходит только акустическую проверку.
+			}
+			c.clips = append(c.clips, voiceClip{ID: id, Hash: id, Text: text})
+			p.Progress.Transcripts[id] = transcriptState{Audio: id, Text: signature(text), Language: p.SourceLanguage}
+			ids = append(ids, id)
+			if i == 2 {
+				previous = append(previous, corpusRow{ID: id, SHA: id, Validation: true})
+			}
+		}
+		cache := t.TempDir()
+		if err := saveJSON(filepath.Join(cache, "ranking.json"), map[string]any{"Key": c.key, "IDs": ids}); err != nil {
+			t.Fatal(err)
+		}
+		var events []activity.Event
+		ctx := activity.Observe(context.Background(), func(e activity.Event) {
+			if e.LoRA != nil {
+				events = append(events, e)
+			}
+		})
+		rows, err := p.selectCosyRows(ctx, "hero", c, previous, t.TempDir(), cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) < 2 || events[0].LoRA.Candidates != -1 || events[0].LoRA.Accepted != 0 {
+			t.Fatal("не отделён незавершённый предварительный отбор", events)
+		}
+		last := events[len(events)-1]
+		want := min(maxCosyClips, max(0, candidates-1))
+		if len(rows) != want || last.Done != min(candidates, maxCosyClips+1) || *last.LoRA != (activity.LoRASelection{
+			Found: candidates + 10, Candidates: candidates, Accepted: want, Limit: maxCosyClips,
+		}) {
+			t.Fatal(candidates, len(rows), last.Done, last.LoRA)
+		}
 	}
 }
 

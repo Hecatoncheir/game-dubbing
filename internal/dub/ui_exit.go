@@ -58,6 +58,9 @@ func (j *liveJob) exitView(width, height int, now time.Time) string {
 	if !j.urgent && !j.saving {
 		rows = append(rows, "Q ещё раз — прервать сейчас")
 	}
+	if j.selection != nil {
+		rows = append(rows, strings.Split(ansi.Wrap(j.selection.String(), max(1, width), ""), "\n")...)
+	}
 	if j.action != "" && j.action != phase {
 		rows = append(rows, clean(j.action))
 	}

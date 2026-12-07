@@ -13,6 +13,29 @@ type Event struct {
 	Retry                      bool
 	Game, Stage, Item, Message string
 	Done, Total                int
+	LoRA                       *LoRASelection
+}
+
+// Candidates равен -1, пока акустический отбор ещё не дал результата.
+type LoRASelection struct {
+	Found, Candidates, Accepted, Limit int
+}
+
+func (s LoRASelection) Labels() []string {
+	candidates := "—"
+	if s.Candidates >= 0 {
+		candidates = fmt.Sprint(s.Candidates)
+	}
+	return []string{fmt.Sprintf("Найдено %d", s.Found), "После предварительного отбора " + candidates, fmt.Sprintf("Принято %d/%d", s.Accepted, s.Limit)}
+}
+
+func (s LoRASelection) String() string { return strings.Join(s.Labels(), " · ") }
+
+func (s LoRASelection) Report(ctx context.Context, checked int, action string) {
+	Send(ctx, Event{LoRA: &s, Done: checked, Total: max(0, s.Candidates), Message: action})
+	if !Enabled(ctx) {
+		fmt.Printf("%s · %s\n", action, s)
+	}
 }
 
 const Subtitles = "Субтитры"
@@ -31,6 +54,8 @@ func Send(ctx context.Context, event Event) {
 		Log(ctx, "Ход этапа", "этап", event.Stage, "реплика", event.Item, "готово", event.Done, "всего", event.Total)
 	case event.Game != "":
 		Log(ctx, event.Message, "профиль", event.Game)
+	case event.LoRA != nil:
+		Log(ctx, event.Message, "отбор", event.LoRA.String())
 	default:
 		Log(ctx, event.Message)
 	}
