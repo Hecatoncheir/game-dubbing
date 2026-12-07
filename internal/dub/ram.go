@@ -72,6 +72,13 @@ func checkRAM(ctx context.Context, info string, record bool) error {
 		activity.Log(ctx, "Замер памяти", "rss_mib", processRSSMiB(),
 			"heap_go_mib", heap[0].Value.Uint64()/mib, "ram_available_mib", m.available/mib,
 			"ram_reserve_mib", reserve/mib, "swap_free_mib", procKiB(info, "SwapFree")/1024)
+		if m, ok := ctx.Value(lineMemoryKey{}).(*lineMemory); ok {
+			phase := "замер"
+			if low {
+				phase = "резерв ОЗУ"
+			}
+			m.sample(ctx, phase)
+		}
 	}
 	if low {
 		return fmt.Errorf("%w: доступно %s, резерв рабочего стола %s. Освободите ОЗУ и продолжите операцию", errRAM, readableSize(m.available), readableSize(reserve))
@@ -93,6 +100,10 @@ func monitorRAM(ctx context.Context, read func() string, work func(context.Conte
 		return err
 	}
 	ctx, stop := context.WithCancelCause(ctx)
+	if activity.JournalPath(ctx) != "" {
+		m := &lineMemory{}
+		ctx = models.TrackCosyPID(context.WithValue(ctx, lineMemoryKey{}, m), &m.cosyPID)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

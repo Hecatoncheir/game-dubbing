@@ -178,6 +178,9 @@ func Run(ctx context.Context, args []string) error {
 	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
 	return withRAM(ctx, func(ctx context.Context) error {
 		return resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
+			var p profile
+			defer p.closeCosy()
+			defer beginLineMemory(ctx, o.reference)()
 			if err := validatePaths(o); err != nil {
 				return err
 			}
@@ -188,8 +191,6 @@ func Run(ctx context.Context, args []string) error {
 					return err
 				}
 				defer os.RemoveAll(dir)
-				var p profile
-				defer p.closeCosy()
 				take.previous, err = p.synthesize(ctx, "образец WAV", o.reference, "", take, dir)
 				if err != nil {
 					return activity.CommandError(ctx, err)

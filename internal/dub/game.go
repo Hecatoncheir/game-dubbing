@@ -350,6 +350,7 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 }
 
 func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, o options) (string, float64, error) {
+	defer beginLineMemory(ctx, l.ID)()
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return "", 0, err
 	}

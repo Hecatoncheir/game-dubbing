@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 
 	"game-dubbing/internal/activity"
@@ -21,9 +22,17 @@ var ErrCosyVRAM = errors.New("недостаточно видеопамяти д
 // Один процесс обслуживает последовательные запросы одной операции. Отдельный
 // stdout для ответов позволяет передавать диагностику библиотеки прямо в CLI.
 type cosyWorker struct {
-	cmd     *exec.Cmd
-	input   io.WriteCloser
-	replies *json.Decoder
+	cmd        *exec.Cmd
+	input      io.WriteCloser
+	replies    *json.Decoder
+	trackedPID *atomic.Int64
+}
+
+type cosyPIDKey struct{}
+
+// TrackCosyPID связывает замеры ОЗУ с процессом синтеза конкретной операции.
+func TrackCosyPID(ctx context.Context, pid *atomic.Int64) context.Context {
+	return context.WithValue(ctx, cosyPIDKey{}, pid)
 }
 
 type cosyRequest struct {
@@ -45,6 +54,9 @@ func (c *CosyRuntime) Close() {
 	_ = w.cmd.Cancel()
 	_ = w.input.Close()
 	_ = w.cmd.Wait()
+	if w.trackedPID != nil {
+		w.trackedPID.CompareAndSwap(int64(w.cmd.Process.Pid), 0)
+	}
 }
 
 func cosyCPUThreads() (int, error) {
@@ -95,7 +107,11 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 		output.Close()
 		return err
 	}
-	c.runner = &cosyWorker{cmd, input, json.NewDecoder(output)}
+	tracked, _ := ctx.Value(cosyPIDKey{}).(*atomic.Int64)
+	if tracked != nil {
+		tracked.Store(int64(cmd.Process.Pid))
+	}
+	c.runner = &cosyWorker{cmd: cmd, input: input, replies: json.NewDecoder(output), trackedPID: tracked}
 	return c.runner.reply()
 }
 

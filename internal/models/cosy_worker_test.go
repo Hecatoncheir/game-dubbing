@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,7 +32,8 @@ done
 	if err := os.WriteFile(py, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx := WithDevice(context.Background(), CPU)
+	var tracked atomic.Int64
+	ctx := TrackCosyPID(WithDevice(context.Background(), CPU), &tracked)
 	for i, adapter := range []string{"a", "b", "", "a"} {
 		old := c.runner
 		if err := c.request(ctx, 0, cosyRequest{Adapter: adapter}); err != nil {
@@ -40,12 +42,15 @@ done
 		if i > 0 && c.runner != old {
 			t.Fatal("движок перезапущен при смене адаптера")
 		}
+		if tracked.Load() != int64(c.runner.cmd.Process.Pid) {
+			t.Fatal("замеры привязаны к неверному процессу")
+		}
 	}
 	pid := c.runner.cmd.Process.Pid
 	if err := c.request(ctx, 0, cosyRequest{Text: "oom"}); !errors.Is(err, ErrCosyVRAM) {
 		t.Fatal(err)
 	}
-	if c.Loaded() || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	if c.Loaded() || tracked.Load() != 0 || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		t.Fatal("процесс остался после ошибки")
 	}
 	if err := c.request(ctx, 0, cosyRequest{}); err != nil {
