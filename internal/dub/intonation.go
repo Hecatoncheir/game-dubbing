@@ -198,13 +198,9 @@ func intonationMap(original, dub []voiceFrame, in, out []span) []voiceChange {
 }
 
 // Файл публикуется вызывающей стороной после успешного завершения этапа.
-func transferIntonation(ctx context.Context, fitted string, o options, dir string) (string, error) {
-	activity.Action(ctx, "Перенос интонации оригинала")
+func finishDelivery(ctx context.Context, fitted string, o options, dir string) (string, error) {
+	activity.Action(ctx, "Проверка манеры речи в оригинале")
 	original, err := voiceContour(ctx, o.reference, true)
-	if err != nil {
-		return "", err
-	}
-	dub, err := voiceContour(ctx, fitted, false)
 	if err != nil {
 		return "", err
 	}
@@ -215,33 +211,40 @@ func transferIntonation(ctx context.Context, fitted string, o options, dir strin
 	if o.delivery != nil {
 		*o.delivery = mode
 	}
-	switch mode {
-	case whisperedSpeech:
+	pcm, err := readWave(fitted)
+	if err != nil {
+		return "", err
+	}
+	if mode == unclearSpeech {
+		activity.Printf(ctx, "Неясно, есть ли шёпот. Требуется прослушивание.\n")
+	}
+	if mode != whisperedSpeech && !o.transferPitch {
+		activity.Action(ctx, "Естественная интонация и мягкое затухание")
+		if err := softenTails(ctx, pcm); err != nil {
+			return "", err
+		}
+		path := filepath.Join(dir, "natural.wav")
+		return path, writePCM(path, pcm)
+	}
+	dub, err := voiceContour(ctx, fitted, false)
+	if err != nil {
+		return "", err
+	}
+	if mode == whisperedSpeech {
 		if !o.forceWhisper {
 			activity.Printf(ctx, "В оригинале обнаружен шёпот.\n")
 		}
 		activity.Action(ctx, "Озвучка шёпотом")
-		pcm, err := readWave(fitted)
-		if err != nil {
-			return "", err
-		}
 		if err := applyWhisper(ctx, pcm, original, dub); err != nil {
 			return "", err
 		}
 		path := filepath.Join(dir, "whisper.wav")
 		activity.Printf(ctx, "Русский дубль обработан шёпотом.\n")
 		return path, writePCM(path, pcm)
-	case unclearSpeech:
-		activity.Printf(ctx, "Неясно, есть ли шёпот. Требуется прослушивание.\n")
-	default:
-		activity.Printf(ctx, "В оригинале обычная речь.\n")
 	}
+	activity.Action(ctx, "Перенос мелодики оригинала")
 	in, out := contourParts(original, dub, o.english, o.text)
 	shifts := intonationMap(original, dub, in, out)
-	pcm, err := readWave(fitted)
-	if err != nil {
-		return "", err
-	}
 	n, err := applyIntonation(ctx, pcm, dub, shifts)
 	if err != nil {
 		return "", err

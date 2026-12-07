@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -62,6 +63,13 @@ func cosyPrompt(text string) string {
 
 func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir string) (string, error) {
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
+	if engineFrom(ctx) == cosyVoice {
+		subtitle, err := readTextFile(p.file(p.Paths.TranslateText, l.ID+".txt"))
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		o.subtitle = subtitle
+	}
 	adapter := ""
 	if engineFrom(ctx) != sileroTTS {
 		state, ok := p.adapters[l.Character]
@@ -93,7 +101,7 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 		}
 		p.cosy = runtime
 	}
-	prompt := cosyPrompt(o.text)
+	prompt := cosyBreathing(cosyPrompt(o.text), o.subtitle)
 	activity.Printf(ctx, "CosyVoice 3 · %s · %s · текст для синтеза: «%s»\n", character, mode, prompt)
 	budget, err := speechBudget(ctx, 4096*mib, 512*mib, "Озвучка CosyVoice 3")
 	if err != nil {

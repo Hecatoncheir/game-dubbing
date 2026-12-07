@@ -684,7 +684,8 @@ const cliHelp = `Русская озвучка игр
 Перед командой можно указать --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
 В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.
 
-Для отдельного WAV ключ --no-intonation сохраняет исходную подачу дубля, а --whisper включает шёпот.
+Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,
+а --transfer-pitch переносит мелодику оригинала. По умолчанию сохраняется мелодика синтезатора.
 Этапы команды game: status, review, subtitles, characters, lora, text, stress, adapt, render, pack, build.
 Сборка программы: go build
 `

@@ -47,6 +47,7 @@ func TestRenderTransfersPitchWithoutMovingSilence(t *testing.T) {
 	if err := writePCM(o.reference, wave(true)); err != nil {
 		t.Fatal(err)
 	}
+	o.transferPitch = true
 	if err := render(context.Background(), o, &recorder{}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +80,17 @@ func TestRenderTransfersPitchWithoutMovingSilence(t *testing.T) {
 		if math.Abs(float64(a-2*b)) > 4 {
 			t.Fatalf("нарушено соотношение каналов на отсчёте %d", i)
 		}
+	}
+	o.transferPitch = false
+	if err := render(context.Background(), o, &recorder{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readWave(o.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if high, low := count(rate/10), count(13*rate/10); high != 80 || low != 80 {
+		t.Fatalf("по умолчанию ожидается исходная высота голоса: %d и %d периодов", high, low)
 	}
 	o.noIntonation = true
 	if err := render(context.Background(), o, &recorder{}); err != nil {

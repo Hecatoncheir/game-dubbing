@@ -31,7 +31,12 @@ def synthesize(model, reference, text, output, adapter):
             for name, p in params.items():
                 p.copy_(saved[name])
         model.model.llm.eval()
-    instruction = "You are a helpful assistant. Speak naturally in Russian, following the punctuation.<|endofprompt|>"
+    direction = "Speak naturally in Russian, following the punctuation."
+    if text.rstrip().endswith("[sigh]"):
+        direction += " After the last word, give an audible sigh."
+    elif "[breath]" in text or "[sigh]" in text:
+        direction += " Make the indicated breath or sigh audible where it is marked."
+    instruction = "You are a helpful assistant. " + direction + "<|endofprompt|>"
     with torch.inference_mode():
         parts = model.inference_instruct2(text, instruction, reference, stream=False, text_frontend=False)
         audio = torch.cat([part["tts_speech"] for part in parts], dim=-1).flatten().cpu().numpy()

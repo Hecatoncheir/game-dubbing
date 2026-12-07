@@ -18,9 +18,10 @@ type options struct {
 	tone                                       *recorder
 	delivery                                   *deliveryMode
 	legacySpeaker                              bool
-	noIntonation, forceWhisper                 bool
+	noIntonation, forceWhisper, transferPitch  bool
 	maxSpeed                                   *float64
 	reference, output, text, previous, english string
+	subtitle                                   string
 	speaker                                    int
 	voice                                      []float32
 }
@@ -36,13 +37,14 @@ func parseArgs(args []string) (options, error) {
 	flags.Bool("exact-text", true, "Для совместимости. Русский текст всегда озвучивается дословно.")
 	flags.StringVar(&o.english, "english", "", "Исходная реплика для сопоставления смысловых частей и интонации")
 	flags.StringVar(&o.previous, "previous", "", "Готовая озвучка исходного русского текста тем же голосом")
-	flags.BoolVar(&o.noIntonation, "no-intonation", false, "Сохранить интонацию русского дубля")
+	flags.BoolVar(&o.noIntonation, "no-intonation", false, "Только подогнать длительность и паузы")
+	flags.BoolVar(&o.transferPitch, "transfer-pitch", false, "Перенести мелодику оригинала на обычную речь")
 	flags.BoolVar(&o.forceWhisper, "whisper", false, "Озвучить шёпотом для ручной проверки")
 	flags.IntVar(&o.speaker, "speaker", 0, "Исходный голос Vosk, от 0 до 4")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
-	if o.forceWhisper && o.noIntonation {
+	if o.noIntonation && (o.forceWhisper || o.transferPitch) || o.forceWhisper && o.transferPitch {
 		return o, errors.New("выберите один режим интонации")
 	}
 	if flags.NArg() != 2 || strings.TrimSpace(o.text) == "" || o.speaker < 0 || o.speaker > 4 {
@@ -226,7 +228,7 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	}
 	result := timed.output
 	if !o.noIntonation && audio.Channels <= 2 {
-		result, err = transferIntonation(ctx, timed.output, o, dir)
+		result, err = finishDelivery(ctx, timed.output, o, dir)
 		if err != nil {
 			return err
 		}
