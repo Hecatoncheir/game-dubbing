@@ -134,10 +134,13 @@ func (m *dashboard) availableStages() []gameStage {
 	if m.engine == sileroTTS {
 		items = slices.DeleteFunc(slices.Clone(items), func(s gameStage) bool { return s.id == "lora" })
 	}
+	if m.engine == cosyVoice && len(g.profile.Lines) > 0 {
+		items = append(items[:len(items):len(items)], gameStage{improveStage, "Улучшить готовую LoRA"})
+	}
 	if g.profile.Subtitles == nil {
 		return items
 	}
-	return append(items[:len(items):len(items)], gameStage{"subtitles", "Извлечь официальные субтитры"})
+	return append(items[:len(items):len(items)], gameStage{"subtitles", "Извлечь субтитры из игры"})
 }
 
 type screen int
@@ -153,6 +156,7 @@ const (
 	reviewEditPage
 	helpPage
 	folderPage
+	upgradePage
 )
 
 type dashboard struct {
@@ -166,6 +170,7 @@ type dashboard struct {
 	library
 	page, back          screen
 	game, stage, scroll int
+	upgradeIndex        int
 	width, height       int
 	loading             bool
 	startup             scanProgress
@@ -295,6 +300,11 @@ func (m *dashboard) offer(missing environment) {
 
 func (m *dashboard) start() tea.Cmd {
 	s := m.availableStages()[m.stage]
+	if s.id == improveStage {
+		m.page = upgradePage
+		m.upgradeIndex, m.scroll = 0, 0
+		return nil
+	}
 	if s.id == folderStage {
 		m.browseFolders()
 		return nil
@@ -355,6 +365,8 @@ func (m *dashboard) open() tea.Cmd {
 		m.page, m.stage, m.scroll = stagesPage, 0, 0
 	case stagesPage:
 		return m.start()
+	case upgradePage:
+		return m.startUpgrade()
 	case folderPage:
 		return m.openFolder()
 	case envPage:
@@ -371,6 +383,8 @@ func (m *dashboard) open() tea.Cmd {
 		m.installScope = 0
 		if m.page == stagesPage {
 			m.recheckNeeds = m.requirements(m.availableStages()[m.stage].id)
+		} else if m.page == upgradePage {
+			m.recheckNeeds = training | asr
 		} else if m.page == folderPage {
 			m.recheckNeeds = m.folderNeeds()
 		}
@@ -395,6 +409,13 @@ func (m *dashboard) selectAfterRefresh(l library) {
 	}
 	if all {
 		m.game = len(m.games)
+	}
+	if m.page == upgradePage {
+		if g := m.current(); g == nil || g.profile == nil || g.err != nil {
+			m.page = gamesPage
+		} else {
+			m.upgradeIndex = min(m.upgradeIndex, len(m.upgradeNames()))
+		}
 	}
 	if m.page == folderPage {
 		m.refreshFolders()
@@ -442,6 +463,8 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 		} else if resume := m.pendingPreview; resume != nil && m.page == reviewLinePage {
 			m.pendingPreview = nil
 			return resume()
+		} else if m.page == upgradePage {
+			return m.startUpgrade()
 		} else if m.page == folderPage {
 			return m.startFolder()
 		} else if m.page == stagesPage {
@@ -605,6 +628,8 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "left":
 			if m.page == helpPage {
 				m.page = m.helpBack
+			} else if m.page == upgradePage {
+				m.page = stagesPage
 			} else if m.page == folderPage {
 				m.parentFolder()
 			} else if m.page == installPage {
@@ -658,7 +683,7 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = 0
 			}
 		case "right":
-			if m.page == gamesPage || m.page == stagesPage || (m.page == folderPage && m.folder.index > 0) {
+			if m.page == gamesPage || m.page == stagesPage || m.page == upgradePage || (m.page == folderPage && m.folder.index > 0) {
 				return m, m.open()
 			}
 		case "enter":
@@ -729,7 +754,7 @@ const cliHelp = `Русская озвучка игр
 
 Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,
 а --transfer-pitch переносит мелодику оригинала. По умолчанию сохраняется мелодика синтезатора.
-Этапы команды game: status, review, subtitles, characters, lora, text, stress, adapt, render, pack, build.
+Этапы команды game: status, review, subtitles, characters, lora, lora-upgrade, text, stress, adapt, render, pack, build.
 Сборка программы: go build
 `
 

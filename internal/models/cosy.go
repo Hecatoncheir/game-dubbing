@@ -191,11 +191,15 @@ func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, a
 }
 
 func (c *CosyRuntime) Train(ctx context.Context, manifest, output string, budget uint64) error {
+	return c.TrainCompared(ctx, manifest, output, budget, "")
+}
+
+func (c *CosyRuntime) TrainCompared(ctx context.Context, manifest, output string, budget uint64, previous string) error {
 	env := c.vars()
 	device := DeviceFrom(ctx).Speech()
 	if device == CPU {
 		env = append(env, "CUDA_VISIBLE_DEVICES=")
 	}
-	command := []string{"-u", "-c", cosyScript, "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output}
+	command := []string{"-u", "-c", cosyScript, "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output, previous}
 	return modelCommand(ctx, env, filepath.Join(c.env, "bin/python"), command...)
 }

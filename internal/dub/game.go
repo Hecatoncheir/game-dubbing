@@ -75,15 +75,21 @@ func runGame(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "Запуск: game-dubbing game Games/Название [--stage этап] [--steam-dir путь]")
 		f.PrintDefaults()
 	}
-	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, lora, text, stress, adapt, render, pack или build")
+	stage := f.String("stage", "build", "Этап: status, review, subtitles, characters, lora, lora-upgrade, text, stress, adapt, render, pack или build")
+	actor := f.String("character", "", "Персонаж для этапа lora-upgrade (по умолчанию все с готовой LoRA)")
 	steam := f.String("steam-dir", "", "Полный путь к установленной игре")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 1 {
-		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|lora|text|stress|adapt|render|pack|build]")
+		return fmt.Errorf("запуск: game-dubbing game Games/Dispatch [--stage status|review|subtitles|characters|lora|lora-upgrade|text|stress|adapt|render|pack|build]")
+	}
+	if *actor != "" && *stage != improveStage {
+		return fmt.Errorf("--character используется для этапа %s", improveStage)
 	}
 	switch *stage {
+	case improveStage:
+		return improveGame(ctx, f.Arg(0), *actor)
 	case "review":
 		return printReview(ctx, f.Arg(0))
 	case "status", "subtitles", "characters", "lora", "text", "stress", "adapt", "render", "pack", "build":
@@ -592,10 +598,8 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 		}
 		speakers = slices.Sorted(maps.Keys(set))
 	}
-	if p.needsAdapters(stage) {
-		if err := p.prepareTakeAdapters(ctx, speakers...); err != nil || stage == "lora" {
-			return err
-		}
+	if err := p.prepareStageAdapters(ctx, stage, speakers); err != nil || stage == "lora" {
+		return err
 	}
 	var err error
 	if p.focus != nil {
@@ -839,4 +843,36 @@ func (p *profile) importMissingSubtitles(ctx context.Context, steam string) (boo
 	}
 	err = p.importSubtitles(ctx, steam, missing)
 	return err == nil, err
+}
+
+func improveGame(ctx context.Context, root, name string) error {
+	if engineFrom(ctx) != cosyVoice {
+		return errors.New("улучшение LoRA доступно для CosyVoice 3")
+	}
+	return withRAM(ctx, func(ctx context.Context) error {
+		lock, err := openProfileLock(root)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		p, err := readProfile(root, "lora")
+		if err != nil {
+			return err
+		}
+		p.inspectVoices()
+		activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Проверка LoRA персонажей"})
+		return p.improveCosy(ctx, name)
+	})
+}
+
+func (p *profile) prepareStageAdapters(ctx context.Context, stage string, speakers []string) error {
+	if stage == "build" && p.engine == cosyVoice && p.focus == nil {
+		if err := p.improveCosy(ctx, ""); err != nil {
+			return err
+		}
+	}
+	if p.needsAdapters(stage) {
+		return p.prepareTakeAdapters(ctx, speakers...)
+	}
+	return nil
 }

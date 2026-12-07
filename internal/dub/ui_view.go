@@ -175,6 +175,8 @@ func (m *dashboard) pageLines() []string {
 		return m.startup.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	switch m.page {
+	case upgradePage:
+		return m.upgradeLines()
 	case folderPage:
 		return m.folderLines()
 	case helpPage:
@@ -210,7 +212,7 @@ func (m *dashboard) pageLines() []string {
 		for _, s := range m.steps {
 			rows = append(rows, strings.Split(ansi.Wrap("• "+s.label, m.bodyWidth(), "/"), "\n")...)
 		}
-		if m.back == stagesPage || m.back == folderPage {
+		if m.back == stagesPage || m.back == folderPage || m.back == upgradePage {
 			rows = append(rows, "", "После проверки запустится выбранный этап.")
 		}
 		return rows
@@ -310,6 +312,8 @@ func (m *dashboard) View() string {
 		}
 	}
 	switch m.page {
+	case upgradePage:
+		keys = "↑↓ персонаж · Enter улучшить · Esc назад"
 	case folderPage:
 		keys = "↑↓ выбор · Enter открыть или озвучить · Esc выше"
 	case reviewPage:

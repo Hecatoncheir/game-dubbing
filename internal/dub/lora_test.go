@@ -33,7 +33,8 @@ func TestAdapterCorpusAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := p.corpora["hero"]
-	if len(c.clips) != 2 || c.seconds != 4 || needed(&p, "lora") != 0 {
+	// У CosyVoice разные записи одной фразы конкурируют после акустической проверки.
+	if len(c.clips) != 3 || c.seconds != 6 || needed(&p, "lora") != 0 {
 		t.Fatal(c)
 	}
 	if err := p.prepareAdapters(ctx); err != nil {

@@ -94,19 +94,50 @@ def encode(frontend, rows):
     return batches
 
 
-def train(model, manifest, output):
+def train(model, manifest, output, previous=""):
     lm = model.model.llm
     device = model.model.device
     del model.model.flow, model.model.hift
     lm.llm.model.config.use_cache = False
     params = attach_adapter(lm)
     with open(manifest, encoding="utf-8") as f:
-        batches = encode(model.frontend, json.load(f))
+        rows = json.load(f)
+        batches = encode(model.frontend, rows)
     del model
     rng = random.Random(124)
-    rng.shuffle(batches)
-    holdout = max(2, len(batches) // 10)
-    validation, training = batches[:holdout], batches[holdout:]
+    if any(row.get("validation") for row in rows):
+        validation = [batch for row, batch in zip(rows, batches) if row.get("validation")]
+        training = [batch for row, batch in zip(rows, batches) if not row.get("validation")]
+    else:
+        rng.shuffle(batches)
+        holdout = min(30, max(2, len(batches) // 10))
+        validation, training = batches[:holdout], batches[holdout:]
+    holdout = len(validation)
+
+    def evaluate():
+        lm.eval()
+        with torch.no_grad(), torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+            random.seed(124)
+            torch.manual_seed(124)
+            value = sum(lm(batch, device)["loss"].item() for batch in validation) / holdout
+        if not math.isfinite(value):
+            raise ValueError("Неконечная контрольная ошибка CosyVoice")
+        return value
+
+    baseline = None
+    if previous:
+        initial = {k: v.detach().clone() for k, v in params.items()}
+        saved = load_file(previous)
+        if saved.keys() != params.keys():
+            raise ValueError("Предыдущий адаптер несовместим с CosyVoice")
+        with torch.no_grad():
+            for name, param in params.items():
+                param.copy_(saved[name])
+        baseline = evaluate()
+        with torch.no_grad():
+            for name, param in params.items():
+                param.copy_(initial[name])
+        del saved, initial
     optimizer = torch.optim.AdamW(params.values(), lr=3e-5)
     best = math.inf
     for epoch in range(1, 4):
@@ -121,17 +152,14 @@ def train(model, manifest, output):
             torch.nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
             optimizer.step()
             print(f"Образец {i}/{len(training)} · проход {epoch}/3", flush=True)
-        lm.eval()
-        # Одинаковое чередование режимов ввода на контрольных записях для каждой эпохи.
-        with torch.no_grad():
-            random.seed(124)
-            score = sum(lm(batch, device)["loss"].item() for batch in validation) / len(validation)
-        if not math.isfinite(score):
-            raise ValueError("Неконечная контрольная ошибка CosyVoice")
+        score = evaluate()
         print(f"Проход {epoch}/3 · ошибка на {holdout} контрольных записях {score:.4f}", flush=True)
         if score < best:
             best = score
             save_file({n: p.detach().cpu().contiguous() for n, p in params.items()}, output)
+
+    with open(output + ".scores.json", "w", encoding="utf-8") as f:
+        json.dump({"baseline": baseline, "best": best, "validation": holdout}, f)
 
 
 class CUDAUnavailable(RuntimeError):

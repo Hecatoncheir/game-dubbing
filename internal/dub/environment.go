@@ -37,6 +37,9 @@ func needed(p *profile, stage string) needs {
 	if stage == "lora" && p.engine == sileroTTS {
 		return 0
 	}
+	if stage == improveStage {
+		return training | asr
+	}
 	if stage == "subtitles" {
 		return pakReader
 	}
@@ -50,6 +53,14 @@ func needed(p *profile, stage string) needs {
 	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		if missing, _ := p.missingSubtitles(); len(missing) > 0 {
 			return pakReader
+		}
+	}
+	if stage == "build" && p.engine == cosyVoice {
+		for _, s := range p.adapters {
+			if s.AdapterSHA != "" && s.Clips < maxCosyClips {
+				n |= training | asr
+				break
+			}
 		}
 	}
 	if p.needsAdapters(stage) {
@@ -310,7 +321,7 @@ func ttsRequirements(ctx context.Context) environment {
 	if !same {
 		trainer, _ = models.CosyStatus(activity.CheckRange(trainCtx, "Среда обучения", 0.99, 1))
 	}
-	e := environment{}
+	e := environment{{"DNSMOS · отбор чистых голосов", training, models.CosyQualityReady(trainCtx), "dnsmos"}}
 	speechUses := speech
 	name := "CosyVoice 3 · веса и синтез " + models.DeviceFrom(ctx).Speech().String()
 	if same {
@@ -363,6 +374,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
+	var dns bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
 		switch c.fix {
@@ -374,6 +386,8 @@ func installPlan(missing environment) ([]installStep, error) {
 			silero = true
 		case "openvoice":
 			openvoice = true
+		case "dnsmos":
+			dns = true
 		case "cosy":
 			cosy = true
 		case "cosy-trainer":
@@ -417,6 +431,9 @@ func installPlan(missing environment) ([]installStep, error) {
 	}
 	if cosy {
 		steps = append(steps, installStep{"Подготовить CosyVoice 3 для озвучки", func(ctx context.Context) error { _, err := models.PrepareCosy(ctx); return err }})
+	}
+	if dns {
+		steps = append(steps, installStep{"Подготовить DNSMOS для отбора реплик", models.PrepareCosyQuality})
 	}
 	if cosyTrainer {
 		steps = append(steps, installStep{"Подготовить окружение CosyVoice 3 для GPU и LoRA", func(ctx context.Context) error {

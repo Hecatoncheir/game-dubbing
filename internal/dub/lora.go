@@ -40,7 +40,7 @@ type adapterState struct {
 }
 
 func (p *profile) needsAdapters(stage string) bool {
-	return p.engine != sileroTTS && (stage == "lora" || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
+	return p.engine != sileroTTS && (stage == "lora" || stage == "build" && p.engine == cosyVoice || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
 }
 
 func (p *profile) verifiedClip(c voiceClip) bool {
@@ -49,9 +49,10 @@ func (p *profile) verifiedClip(c voiceClip) bool {
 }
 
 type trainingRow struct {
-	Audio   string  `json:"audio"`
-	Text    string  `json:"text"`
-	Seconds float64 `json:"seconds"`
+	Audio      string  `json:"audio"`
+	Text       string  `json:"text"`
+	Seconds    float64 `json:"seconds"`
+	Validation bool    `json:"validation,omitempty"`
 }
 
 func enoughClips(count int, seconds float64) bool { return count >= minClips && seconds >= minSeconds }
@@ -142,20 +143,32 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 	if err != nil {
 		return voiceClip{}, fmt.Errorf("%s: %w", l.ID, err)
 	}
-	if seconds < 1.5 || seconds > 9 {
+	minDuration, maxDuration, minWords := 1.5, 9.0, 3
+	if p.engine == cosyVoice {
+		minDuration, maxDuration, minWords = .73, 19, 2
+	}
+	if seconds < minDuration || seconds > maxDuration {
 		return voiceClip{}, nil
 	}
 	txt, err := p.sourceText(l.ID)
 	if err != nil {
 		return voiceClip{}, err
 	}
-	if txt != "" && len(transcriptWords(txt)) < 3 {
+	count := len(transcriptWords(txt))
+	if p.engine == cosyVoice {
+		count = len(strings.Fields(normalizedSpeech(txt)))
+	}
+	if txt != "" && count < minWords {
 		return voiceClip{}, nil
 	}
 	return voiceClip{l.ID, txt, hash, seconds, cinematic}, nil
 }
 
 func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
+	return p.collectCorpora(ctx, false, names...)
+}
+
+func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...string) error {
 	p.engine = engineFrom(ctx)
 	if p.engine == sileroTTS {
 		p.corpora, p.adapters = nil, nil
@@ -177,16 +190,23 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		}
 		if state.AdapterSHA != "" {
 			p.adapters[name] = state
-		} else {
+			if improve && state.Clips < maxCosyClips {
+				missing[name] = true
+			}
+		} else if !improve {
 			missing[name] = true
 		}
 	}
 	if len(missing) == 0 {
 		return ctx.Err()
 	}
+	overlap := map[string]bool{}
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {
+			if p.engine == cosyVoice {
+				markOverlaps(t.Clips, overlap)
+			}
 			for _, c := range t.Clips {
 				cinematic[c.Line] = true
 			}
@@ -201,7 +221,7 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !missing[l.Character] {
+		if !missing[l.Character] || overlap[l.ID] {
 			continue
 		}
 		if l.ID+".wav" == p.Characters[l.Character].Reference {
@@ -214,6 +234,10 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		if clip.ID != "" {
 			grouped[l.Character] = append(grouped[l.Character], clip)
 		}
+	}
+	var refs map[string]string
+	if p.engine == cosyVoice {
+		refs = p.qualityReferences()
 	}
 	checked := len(p.Lines)
 	for name := range p.Characters {
@@ -231,12 +255,23 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 			}
 			return all[i].ID < all[j].ID
 		})
-		seenAudio := map[string]bool{p.voices[name].referenceHash: true}
+		refHash := p.voices[name].referenceHash
+		if refHash == "" && p.engine == cosyVoice && p.Characters[name].Reference != "" {
+			refHash = p.originalHashes[strings.TrimSuffix(p.Characters[name].Reference, ".wav")]
+			if refHash == "" {
+				var err error
+				refHash, err = fileDigest(p.file(p.Paths.Original, p.Characters[name].Reference))
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+		seenAudio := map[string]bool{refHash: true}
 		seenText := map[string]bool{}
 		c := voiceCorpus{}
 		for _, clip := range all {
 			key := strings.Join(transcriptWords(clip.Text), " ")
-			if seenAudio[clip.Hash] || key != "" && seenText[key] {
+			if seenAudio[clip.Hash] || p.engine != cosyVoice && key != "" && seenText[key] {
 				continue
 			}
 			seenAudio[clip.Hash], seenText[key] = true, true
@@ -245,10 +280,13 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		}
 		recipe := "qwen3-0.6b-r8-a16-v1"
 		if p.engine == cosyVoice {
-			recipe = "cosyvoice3-2512-r8-a16-v1"
+			recipe = signature(cosyCorpusRecipe, refHash, refs)
 		}
 		c.key = signature(recipe, p.SourceLanguage, c.clips)
 		p.corpora[name] = c
+		if improve {
+			continue
+		}
 		state, err := p.cachedAdapter(name, c.key)
 		if err != nil {
 			return err
@@ -347,7 +385,7 @@ func (p *profile) trainingRows(ctx context.Context, c voiceCorpus, tmp string) (
 		if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", src, "-map", "0:a:0", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", audio); err != nil {
 			return nil, err
 		}
-		rows = append(rows, trainingRow{audio, txt, clip.Seconds})
+		rows = append(rows, trainingRow{Audio: audio, Text: txt, Seconds: clip.Seconds})
 		seen[key] = true
 		if len(rows) == maxClips {
 			break
@@ -356,7 +394,7 @@ func (p *profile) trainingRows(ctx context.Context, c voiceCorpus, tmp string) (
 	return rows, nil
 }
 
-func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp string) (string, error) {
+func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp, previous string) (string, error) {
 	data, err := json.Marshal(rows)
 	if err != nil {
 		return "", err
@@ -377,7 +415,9 @@ func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp stri
 		if err != nil {
 			return "", err
 		}
-		run = p.cosyTrainer.Train
+		run = func(ctx context.Context, manifest, output string, budget uint64) error {
+			return p.cosyTrainer.TrainCompared(ctx, manifest, output, budget, previous)
+		}
 		output = filepath.Join(tmp, "adapter.safetensors")
 	} else {
 		if p.trainer == nil {
@@ -413,6 +453,9 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 			return s, err
 		}
 		defer os.RemoveAll(tmp)
+		if p.engine == cosyVoice {
+			return p.fitCosy(ctx, name, c, tmp, adapterState{})
+		}
 		rows, err := p.trainingRows(ctx, c, tmp)
 		if err != nil {
 			return s, err
@@ -423,7 +466,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 		}
 		if enoughClips(s.Clips, s.Seconds) {
 			activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s", p.engine, name))
-			path, err := p.trainAdapter(ctx, rows, tmp)
+			path, err := p.trainAdapter(ctx, rows, tmp, "")
 			if err != nil {
 				return s, err
 			}

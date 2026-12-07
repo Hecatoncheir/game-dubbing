@@ -1,0 +1,468 @@
+package dub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"unicode"
+
+	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
+)
+
+const maxCosyClips = 800
+const cosyCorpusRecipe = "cosyvoice3-2512-curated-r8-a16-v1"
+const improveStage = "lora-upgrade"
+
+type corpusRow struct {
+	ID         string  `json:"id"`
+	SHA        string  `json:"sha256"`
+	Text       string  `json:"text"`
+	Seconds    float64 `json:"seconds"`
+	Validation bool    `json:"validation,omitempty"`
+}
+type corpusScores struct {
+	Baseline   *float64 `json:"baseline"`
+	Best       float64  `json:"best"`
+	Validation int      `json:"validation"`
+}
+type cosyCorpusReport struct {
+	Recipe string       `json:"recipe"`
+	Rows   []corpusRow  `json:"rows"`
+	Scores corpusScores `json:"scores"`
+}
+type corpusCheck struct {
+	Input, Active string
+	Accepted      int
+	Reason        string
+}
+
+func markOverlaps(clips []timelineClip, over map[string]bool) {
+	sorted := slices.Clone(clips)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Start < sorted[j].Start })
+	for i, a := range sorted {
+		for _, b := range sorted[i+1:] {
+			if b.Start >= a.End {
+				break
+			}
+			if a.Line != b.Line && b.End > a.Start {
+				over[a.Line], over[b.Line] = true, true
+			}
+		}
+	}
+}
+
+func (p *profile) qualityReferences() map[string]string {
+	refs := map[string]string{}
+	for name, c := range p.Characters {
+		refs[name] = signature(c.Reference, p.voices[name].referenceHash)
+	}
+	return refs
+}
+
+func (p *profile) cosyClipOrder(ctx context.Context, name string, c voiceCorpus, tmp, cache string) ([]string, error) {
+	file := filepath.Join(cache, "ranking.json")
+	var result struct {
+		Key string
+		IDs []string
+	}
+	if err := readJSON(file, &result); err == nil && result.Key == c.key {
+		return result.IDs, nil
+	}
+	trainCtx := ctx
+	if models.TrainingGPU(ctx) {
+		trainCtx = models.WithDevice(ctx, models.GPU)
+	}
+	var err error
+	if p.cosyTrainer == nil {
+		p.cosyTrainer, err = models.PrepareCosy(trainCtx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	type item struct {
+		ID     string `json:"id"`
+		Audio  string `json:"audio"`
+		Cinema bool   `json:"cinema"`
+	}
+	cfg := struct {
+		Reference string   `json:"reference"`
+		Rivals    []string `json:"rivals"`
+		Clips     []item   `json:"clips"`
+	}{Reference: p.file(p.Paths.Original, p.Characters[name].Reference)}
+	for _, other := range slices.Sorted(maps.Keys(p.Characters)) {
+		if other == name {
+			continue
+		}
+		path := p.file(p.Paths.Original, p.Characters[other].Reference)
+		if st, e := os.Stat(path); e == nil && st.Mode().IsRegular() && path != cfg.Reference {
+			cfg.Rivals = append(cfg.Rivals, path)
+		}
+	}
+	for _, r := range c.clips {
+		cfg.Clips = append(cfg.Clips, item{r.ID, p.file(p.Paths.Original, r.ID+".wav"), r.Timeline})
+	}
+	input, output := filepath.Join(tmp, "sources.json"), filepath.Join(tmp, "ranked.json")
+	if err := saveJSON(input, cfg); err != nil {
+		return nil, err
+	}
+	activity.Action(ctx, "Проверка говорящего и чистоты исходных записей")
+	if err := p.cosyTrainer.RankClips(ctx, input, output); err != nil {
+		return nil, err
+	}
+	if err := readJSON(output, &result.IDs); err != nil {
+		return nil, err
+	}
+	result.Key = c.key
+	return result.IDs, saveJSON(file, result)
+}
+
+// При ограничении размера даём каждому каталогу шанс попасть в выборку.
+func spreadClips(ids []string) []string {
+	groups := map[string][]string{}
+	var order []string
+	for _, id := range ids {
+		g, _, ok := strings.Cut(id, "/")
+		if !ok {
+			g = ""
+		}
+		if len(groups[g]) == 0 {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], id)
+	}
+	out := make([]string, 0, len(ids))
+	for len(out) < len(ids) {
+		for _, g := range order {
+			q := groups[g]
+			if len(q) > 0 {
+				out = append(out, q[0])
+				groups[g] = q[1:]
+			}
+		}
+	}
+	return out
+}
+
+func normalizedSpeech(s string) string {
+	s = strings.NewReplacer("’", "'", "‘", "'").Replace(strings.ToLower(s))
+	s = strings.NewReplacer("won't", "will not", "can't", "can not", "n't", " not", "'ll", " will", "'ve", " have", "'re", " are", "'m", " am").Replace(s)
+	var result []string
+	for _, token := range transcriptWords(s) {
+		// В языках без пробелов одна непрерывная строка может содержать целую фразу.
+		var segment strings.Builder
+		for _, r := range token {
+			if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) {
+				if segment.Len() > 0 {
+					result = append(result, segment.String())
+					segment.Reset()
+				}
+				result = append(result, string(r))
+			} else {
+				segment.WriteRune(r)
+			}
+		}
+		if segment.Len() > 0 {
+			result = append(result, segment.String())
+		}
+	}
+	return strings.Join(result, " ")
+}
+
+func verifiedSpeech(ctx context.Context, a *transcriber, path, text, lang, tmp string) (string, error) {
+	first, err := a.recognize(ctx, path, lang)
+	if err != nil && !errors.Is(err, errNoSpeech) {
+		return "", err
+	}
+	if text != "" && normalizedSpeech(first) == normalizedSpeech(text) {
+		return text, nil
+	}
+	padded := filepath.Join(tmp, "asr-padded.wav")
+	if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0", "-af", "adelay=400:all=1,apad=pad_dur=0.45", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", padded); err != nil {
+		return "", err
+	}
+	second, err := a.recognize(ctx, padded, lang)
+	if errors.Is(err, errNoSpeech) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if text == "" {
+		text = first
+	}
+	if normalizedSpeech(text) == normalizedSpeech(second) {
+		return text, nil
+	}
+	return "", nil
+}
+
+func repeatedSpeech(text string, seen map[string]bool) bool {
+	if seen[text] {
+		return true
+	}
+	words := strings.Fields(text)
+	if len(words) < 12 {
+		return false
+	}
+	for prev := range seen {
+		other := strings.Fields(prev)
+		if min(len(words), len(other)) < 12 || max(len(words), len(other))-min(len(words), len(other)) > 1 {
+			continue
+		}
+		i, j := 0, 0
+		changes := 0
+		for i < len(words) && j < len(other) {
+			if words[i] == other[j] {
+				i++
+				j++
+				continue
+			}
+			changes++
+			if changes > 1 {
+				break
+			}
+			if len(words) >= len(other) {
+				i++
+			}
+			if len(other) >= len(words) {
+				j++
+			}
+		}
+		if changes+len(words)-i+len(other)-j <= 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func assignValidation(rows []corpusRow, previous []corpusRow) bool {
+	pinned := map[string]bool{}
+	for _, r := range previous {
+		if r.Validation {
+			pinned[signature(r.SHA, r.Text)] = true
+		}
+	}
+	ordered := make([]int, 0, len(rows))
+	for i, r := range rows {
+		key := signature(r.SHA, r.Text)
+		if pinned[key] {
+			rows[i].Validation = true
+			delete(pinned, key)
+		} else {
+			ordered = append(ordered, i)
+		}
+	}
+	if len(pinned) > 0 || len(ordered) < 2 {
+		return false
+	}
+	sort.Slice(ordered, func(i, j int) bool { return rows[ordered[i]].SHA < rows[ordered[j]].SHA })
+	want := min(30, max(2, len(rows)/10)) - (len(rows) - len(ordered))
+	for _, i := range ordered[:max(0, want)] {
+		rows[i].Validation = true
+	}
+	return true
+}
+
+func (p *profile) selectCosyRows(ctx context.Context, name string, c voiceCorpus, previous []corpusRow, tmp, cache string) ([]corpusRow, error) {
+	ids, err := p.cosyClipOrder(ctx, name, c, tmp, cache)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]voiceClip{}
+	for _, r := range c.clips {
+		byID[r.ID] = r
+	}
+	eligible := map[string]bool{}
+	for _, id := range ids {
+		eligible[id] = true
+	}
+	var pinned []string
+	for _, r := range previous {
+		if r.Validation && eligible[r.ID] && byID[r.ID].Hash == r.SHA {
+			pinned = append(pinned, r.ID)
+		}
+	}
+	ids = append(pinned, spreadClips(ids)...)
+	var asr transcriber
+	var rows []corpusRow
+	seen := map[string]bool{}
+	refText, err := p.sourceText(strings.TrimSuffix(p.Characters[name].Reference, ".wav"))
+	if err != nil {
+		return nil, err
+	}
+	if refText != "" {
+		seen[normalizedSpeech(refText)] = true
+	}
+	usedAudio := map[string]bool{}
+	for j, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r := byID[id]
+		if r.ID == "" || usedAudio[r.Hash] {
+			continue
+		}
+		usedAudio[r.Hash] = true
+		if seen[normalizedSpeech(r.Text)] && r.Text != "" {
+			continue
+		}
+		activity.Send(ctx, activity.Event{Message: fmt.Sprintf("Отбор · проверено %d/%d · принято %d · %s", j+1, len(ids), len(rows), id), Done: j + 1, Total: len(ids)})
+		text := r.Text
+		if !p.verifiedClip(r) {
+			memo := filepath.Join(cache, "texts", signature(cosyCorpusRecipe, r.Hash, p.SourceLanguage, text)+".json")
+			if err := readJSON(memo, &text); err != nil {
+				if !os.IsNotExist(err) {
+					return nil, err
+				}
+				text, err = verifiedSpeech(ctx, &asr, p.file(p.Paths.Original, id+".wav"), r.Text, p.SourceLanguage, tmp)
+				if err != nil {
+					return nil, err
+				}
+				if err = saveJSON(memo, text); err != nil {
+					return nil, err
+				}
+			}
+		}
+		key := normalizedSpeech(text)
+		if len(strings.Fields(key)) < 2 || repeatedSpeech(key, seen) || strings.ContainsAny(text, "[]<>()") {
+			continue
+		}
+		rows = append(rows, corpusRow{ID: id, SHA: r.Hash, Text: text, Seconds: r.Seconds})
+		seen[key] = true
+		if len(rows) == maxCosyClips {
+			break
+		}
+	}
+	return rows, nil
+}
+
+func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp string, active adapterState) (adapterState, error) {
+	dir := p.adapterDir(name)
+	cache := p.file(".game-dubbing", filepath.Join("cosy-corpora", name))
+	var prev cosyCorpusReport
+	oldFile := ""
+	if active.AdapterSHA != "" {
+		oldFile = p.adapterFile(name, active.Input)
+		if err := readJSON(filepath.Join(dir, active.Input+".corpus.json"), &prev); err != nil && !os.IsNotExist(err) {
+			return active, err
+		}
+	}
+	rows, err := p.selectCosyRows(ctx, name, c, prev.Rows, tmp, cache)
+	if err != nil {
+		return active, err
+	}
+	s := adapterState{Input: c.key, Clips: len(rows)}
+	for _, r := range rows {
+		s.Seconds += r.Seconds
+	}
+	keep := func(reason string) (adapterState, error) {
+		activity.Printf(ctx, "%s · %s · прошли отбор %d\n", name, reason, len(rows))
+		if active.AdapterSHA == "" {
+			return s, saveJSON(filepath.Join(dir, "state.json"), s)
+		}
+		return active, saveJSON(filepath.Join(cache, "last-check.json"), corpusCheck{c.key, active.AdapterSHA, len(rows), reason})
+	}
+	if !enoughClips(s.Clips, s.Seconds) {
+		return keep("недостаточно чистых записей")
+	}
+	if !assignValidation(rows, prev.Rows) {
+		return keep("не удалось восстановить контрольные реплики прежнего обучения")
+	}
+	manifest := make([]trainingRow, 0, len(rows))
+	for i, r := range rows {
+		audio := filepath.Join(tmp, fmt.Sprintf("clip-%03d.wav", i))
+		if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", p.file(p.Paths.Original, r.ID+".wav"), "-map", "0:a:0", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", audio); err != nil {
+			return active, err
+		}
+		manifest = append(manifest, trainingRow{audio, r.Text, r.Seconds, r.Validation})
+	}
+	activity.Action(ctx, fmt.Sprintf("Обучение LoRA · CosyVoice 3 · %s · %d реплик", name, len(rows)))
+	path, err := p.trainAdapter(ctx, manifest, tmp, oldFile)
+	if err != nil {
+		return active, err
+	}
+	report := cosyCorpusReport{Recipe: cosyCorpusRecipe, Rows: rows}
+	if err = readJSON(path+".scores.json", &report.Scores); err != nil {
+		return active, err
+	}
+	if active.AdapterSHA != "" {
+		if report.Scores.Baseline == nil {
+			return active, errors.New("нет контрольной оценки действующей LoRA")
+		}
+		activity.Printf(ctx, "Контрольные реплики · действующая LoRA %.4f · новая %.4f\n", *report.Scores.Baseline, report.Scores.Best)
+		if report.Scores.Best >= *report.Scores.Baseline {
+			return keep("сохранена прежняя LoRA по результатам проверки")
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return active, err
+	}
+	s.AdapterSHA, err = fileDigest(path)
+	if err != nil {
+		return active, err
+	}
+	if err = os.Rename(path, p.adapterFile(name, c.key)); err != nil {
+		return active, err
+	}
+	if err = saveJSON(filepath.Join(dir, c.key+".corpus.json"), report); err != nil {
+		return active, err
+	}
+	return s, saveJSON(filepath.Join(dir, "state.json"), s)
+}
+
+func (p *profile) improveCosy(ctx context.Context, name string) error {
+	var only []string
+	if name != "" {
+		if _, ok := p.Characters[name]; !ok {
+			return fmt.Errorf("неизвестный персонаж %q", name)
+		}
+		only = []string{name}
+	}
+	if err := p.collectCorpora(ctx, true, only...); err != nil {
+		return err
+	}
+	defer p.closeCosy()
+	names := slices.Sorted(maps.Keys(p.corpora))
+	if len(names) == 0 {
+		activity.Printf(ctx, "Нет готовых LoRA для улучшения: новые голоса готовятся на этапе lora, предел выборки — %d\n", maxCosyClips)
+	}
+	for i, n := range names {
+		if err := nextUnit(ctx); err != nil {
+			return err
+		}
+		activity.Step(ctx, loraStage, i, len(names), n)
+		c, s := p.corpora[n], p.adapters[n]
+		var check corpusCheck
+		path := p.file(".game-dubbing", filepath.Join("cosy-corpora", n, "last-check.json"))
+		err := readJSON(path, &check)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if s.Input == c.key || check.Input == c.key && check.Active == s.AdapterSHA || !enoughClips(len(c.clips), c.seconds) {
+			activity.Printf(ctx, "%s · сохранена действующая LoRA\n", n)
+			continue
+		}
+		tmp, err := os.MkdirTemp(p.adapterDir(n), ".training-")
+		if err != nil {
+			return err
+		}
+		next, err := p.fitCosy(ctx, n, c, tmp, s)
+		os.RemoveAll(tmp)
+		if err != nil {
+			return fmt.Errorf("LoRA %s: %w", n, err)
+		}
+		p.adapters[n] = next
+		if next.AdapterSHA != s.AdapterSHA {
+			activity.Printf(ctx, "%s · установлена новая LoRA · записей %d\n", n, next.Clips)
+		}
+	}
+	activity.Step(ctx, loraStage, len(names), len(names), "")
+	return nil
+}
