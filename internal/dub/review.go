@@ -24,11 +24,15 @@ type reviewItem struct {
 	input, audio string
 	speed        float64
 	delivery     deliveryMode
+	timing       string
 }
 
-func reviewReason(speed float64, delivery deliveryMode) string {
+func reviewReason(speed float64, delivery deliveryMode, timing string) string {
 	var reasons []string
-	if speed >= reviewSpeed {
+	if timing != "" {
+		reasons = append(reasons, timing)
+	}
+	if speed >= reviewSpeed || timing != "" && speed > 1 {
 		reasons = append(reasons, fmt.Sprintf("ускорение %.2f×", speed))
 	}
 	if delivery == unclearSpeech {
@@ -49,8 +53,8 @@ func (p *profile) reviewItems(ctx context.Context) ([]reviewItem, error) {
 		if speed == 0 {
 			speed = old[l.ID]
 		}
-		if s.State == "ready" && !s.Reviewed && reviewReason(speed, s.Delivery) != "" {
-			rows = append(rows, reviewItem{line: l, input: s.Input, audio: s.Audio, speed: speed, delivery: s.Delivery})
+		if s.State == "ready" && !s.Reviewed && reviewReason(speed, s.Delivery, s.TimingReview) != "" {
+			rows = append(rows, reviewItem{line: l, input: s.Input, audio: s.Audio, speed: speed, delivery: s.Delivery, timing: s.TimingReview})
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].speed > rows[j].speed })
@@ -71,7 +75,7 @@ func printReview(ctx context.Context, root string) error {
 	}
 	fmt.Printf("%s · Требуют прослушивания: %d\n", p.Game, len(rows))
 	for _, row := range rows {
-		fmt.Printf("  %s  %s · %s\n", reviewReason(row.speed, row.delivery), row.line.Character, row.line.ID)
+		fmt.Printf("  %s  %s · %s\n", reviewReason(row.speed, row.delivery, row.timing), row.line.Character, row.line.ID)
 	}
 	return nil
 }
@@ -412,6 +416,7 @@ func (p *profile) applyCandidate(l lineSpec, t reviewTake, old lineState, wav st
 }
 
 func (p *profile) saveReviewed(t reviewTake, s lineState) error {
+	s.TimingReview = ""
 	s.Reviewed, s.State, s.Audio = true, "ready", t.Audio
 	p.Progress.Lines[t.ID] = s
 	p.summarize()

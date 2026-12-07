@@ -79,6 +79,13 @@ func fit(ctx context.Context, path string, ref wavInfo, dir string, o options) e
 	if err != nil {
 		return err
 	}
+	if o.timing != nil {
+		pcm, err := readWave(source)
+		if err != nil {
+			return err
+		}
+		return fitNatural(ctx, pcm, original, dub, ref, o, dir)
+	}
 	if original.speech.length() >= ref.Rate/10 && dub.speech.length() >= ref.Rate/10 && info.Channels <= 2 && ref.Frames < int64(1<<32-44)/int64(2*info.Channels) && (original.speech.length() != int(ref.Frames) || len(original.pauses) > 0) {
 		pcm, err := readWave(source)
 		if err != nil {

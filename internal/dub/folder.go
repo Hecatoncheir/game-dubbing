@@ -250,8 +250,9 @@ func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent, tone
 	// Снимаем выбор оригинала только в состоянии, которое будет записано после успешного дубля.
 	old.UseOriginal = false
 	old.AdaptSource = p.adaptationKey(l, sub, original)
+	// Озвучка при необходимости загрузит разметчик для короткого варианта.
+	accent.close()
 	if engineFrom(ctx) == sileroTTS {
-		accent.close()
 		tone.releaseGrowingSessions(ctx)
 	}
 	return p.renderPreparedLine(ctx, l, old, tone)

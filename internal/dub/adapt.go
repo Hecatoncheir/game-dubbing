@@ -27,6 +27,7 @@ const (
 	adaptWording subtitleMode = iota
 	preferOfficial
 	keepExact
+	forSynthesis
 )
 
 func (t timedPhrase) timingHint(target float64) string {
@@ -37,25 +38,29 @@ func (t timedPhrase) timingHint(target float64) string {
 	if math.Abs(t.seconds/target-1) <= timingTolerance {
 		return hint + " Сохрани формулировку."
 	}
-	var syllables int
-	for _, r := range strings.ToLower(t.text) {
-		if strings.ContainsRune("аеёиоуыэюя", r) {
-			syllables++
-		}
-	}
 	action := "Сократи формулировку."
 	if t.seconds < target {
 		action = "Используй более полное выражение той же мысли."
 	}
-	count := max(1, int(math.Round(float64(syllables)*target/t.seconds)))
+	count := max(1, int(math.Round(float64(syllableCount(t.text))*target/t.seconds)))
 	return fmt.Sprintf("%s %s Цель — около %d слогов.", hint, action, count)
+}
+
+func syllableCount(text string) int {
+	var syllables int
+	for _, r := range strings.ToLower(text) {
+		if strings.ContainsRune("аеёиоуыэюя", r) {
+			syllables++
+		}
+	}
+	return syllables
 }
 
 func (p *profile) adaptationKey(line lineSpec, subtitle, originalHash string) string {
 	return signature("adapt-v1", model, subtitle, p.spokenText(subtitle), originalHash, line.Character, line.Exact, p.Characters[line.Character].Speaker)
 }
 
-func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (lineState, error) {
+func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder, willRender bool) (lineState, error) {
 	subtitle, err := readTextFile(p.file(p.Paths.TranslateText, line.ID+".txt"))
 	if err != nil {
 		return lineState{}, err
@@ -98,6 +103,8 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder) (li
 	mode := adaptWording
 	if line.Exact {
 		mode = keepExact
+	} else if willRender {
+		mode = forSynthesis
 	} else if subtitle == p.references.Russian(line.ID, r.originalText) {
 		mode = preferOfficial
 	}
@@ -197,12 +204,22 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 	seen := map[string]bool{}
 	// Ремарку нельзя выбирать в качестве дубля даже при совпадении длительности.
 	hasDirections := strings.ContainsAny(subtitle, "()[]{}")
-	if !hasDirections {
-		take, err := measure(subtitle)
+	spokenSubtitle := subtitle
+	if hasDirections {
+		spokenSubtitle = strings.Join(strings.Fields(subtitleDirection.ReplaceAllString(subtitle, " ")), " ")
+	}
+	if spokenSubtitle == "" {
+		return best, errors.New("в исходном субтитре есть только ремарка, без произносимого текста")
+	}
+	if !hasDirections || mode == forSynthesis {
+		take, err := measure(spokenSubtitle)
 		if err != nil && !errors.Is(err, errPronunciation) {
 			return best, err
 		}
 		if err == nil {
+			if mode == forSynthesis {
+				return take, nil
+			}
 			if mode == preferOfficial && take.seconds > 0 && take.seconds <= target {
 				activity.Printf(ctx, "Официальный субтитр помещается: %.3f из %.3f с. Сохраняю формулировку.\n", take.seconds, target)
 				return take, nil
@@ -213,10 +230,6 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 	}
 	// Даже после удачной пробы другой формулировки возвращаемся именно к исходной.
 	original := best
-	spokenSubtitle := subtitle
-	if hasDirections {
-		spokenSubtitle = strings.Join(strings.Fields(subtitleDirection.ReplaceAllString(subtitle, " ")), " ")
-	}
 	fallback := func(reason string) (timedPhrase, error) {
 		if hasDirections && original.text == "" && spokenSubtitle != "" && !strings.ContainsAny(spokenSubtitle, "()[]{}") {
 			take, err := measure(spokenSubtitle)
@@ -231,9 +244,6 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 			activity.Printf(ctx, "Использую исходный субтитр: %s.\n", reason)
 		}
 		return original, nil
-	}
-	if spokenSubtitle == "" {
-		return timedPhrase{}, errors.New("в исходном субтитре есть только ремарка, без произносимого текста")
 	}
 	base := fmt.Sprintf("Русский субтитр: %s\nДлительность оригинала: %.3f с.", subtitle, target)
 	var feedback string

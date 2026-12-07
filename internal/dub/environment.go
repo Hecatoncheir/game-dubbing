@@ -90,7 +90,7 @@ func needed(p *profile, stage string) needs {
 			}
 			if !s.Adapted {
 				n |= timing
-				if !line.Exact && !p.canTryOfficial(line.ID, s) {
+				if stage == "adapt" && !line.Exact && !p.canTryOfficial(line.ID, s) {
 					n |= chat
 				}
 			}
@@ -189,6 +189,9 @@ func (p *profile) hasUnreadableLine(ctx context.Context, v *voskText) bool {
 		}
 		if text == "" {
 			continue
+		}
+		if !line.Exact {
+			text = subtitleDirection.ReplaceAllString(text, " ")
 		}
 		text = p.spokenText(text)
 		if _, err := v.encode(text); err != nil && len(v.unreadableParts(text)) > 0 {

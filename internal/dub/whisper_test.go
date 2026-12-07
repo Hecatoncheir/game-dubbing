@@ -81,7 +81,7 @@ func TestWhisperReviewSurvivesInspectionAndAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := p.reviewItems(context.Background())
-	if err != nil || len(rows) != 1 || rows[0].delivery != unclearSpeech || !strings.Contains(reviewReason(2, unclearSpeech), "ускорение") {
+	if err != nil || len(rows) != 1 || rows[0].delivery != unclearSpeech || !strings.Contains(reviewReason(2, unclearSpeech, ""), "ускорение") {
 		t.Fatal(rows, err)
 	}
 	if err := acceptReview(p.root, rows[0], ""); err != nil {

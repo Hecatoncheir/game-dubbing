@@ -15,6 +15,8 @@ import (
 )
 
 type options struct {
+	naturalOnly                                bool
+	timing                                     *takeTiming
 	tone                                       *recorder
 	delivery                                   *deliveryMode
 	legacySpeaker                              bool
@@ -239,7 +241,10 @@ func render(ctx context.Context, o options, speech *recorder) error {
 	if err = os.Rename(result, o.output); err != nil {
 		return err
 	}
-	activity.Printf(ctx, "Озвучено «%s». Сохранено %d отсчётов в %s.\n",
-		spoken, ref.Frames, o.output)
+	if o.timing == nil {
+		activity.Printf(ctx, "Озвучено «%s». Сохранено %d отсчётов в %s.\n", spoken, ref.Frames, o.output)
+	} else {
+		o.timing.frames = ref.Frames
+	}
 	return nil
 }

@@ -54,6 +54,7 @@ type packageSpec struct {
 	Files   []packedFile
 }
 type lineState struct {
+	TimingReview       string       `yaml:"timing_review,omitempty" json:",omitempty"`
 	Delivery           deliveryMode `yaml:"delivery,omitempty" json:",omitempty"`
 	AccentText         string       `yaml:"accent_text_sha256,omitempty" json:",omitempty"`
 	PendingAccentInput string       `yaml:"pending_accent_input,omitempty" json:",omitempty"`

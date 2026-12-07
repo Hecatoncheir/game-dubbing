@@ -218,6 +218,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		s.Input, s.Audio, s.Words = old.Input, old.Audio, old.Words
 		s.PhoneticSpelling = old.PhoneticSpelling
 		s.MaxSpeed, s.Reviewed, s.Delivery = old.MaxSpeed, old.Reviewed, old.Delivery
+		s.TimingReview = old.TimingReview
 		return s
 	}
 	retained := old.PendingAccentInput == s.Input && s.AccentText != ""
@@ -236,6 +237,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 	s.PhoneticSpelling = retained || old.PhoneticSpelling
 	s.State = "ready"
 	s.MaxSpeed, s.Reviewed, s.Delivery = old.MaxSpeed, old.Reviewed, old.Delivery
+	s.TimingReview = old.TimingReview
 	return s
 }
 
@@ -322,9 +324,15 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 	}
 	output := p.file(p.Paths.Translate, l.ID+".wav")
 	var delivery deliveryMode
-	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery, tone: tone})
+	var timing takeTiming
+	spoken, speed, err := p.recordTake(ctx, l, text, output, options{delivery: &delivery, tone: tone, timing: &timing})
 	if err != nil {
 		return lineState{}, err
+	}
+	if timing.revised != "" {
+		text = timing.revised
+		s = p.inspectLine(l, s)
+		s.AccentText = accentSignature(text)
 	}
 	s.Audio, err = fileDigest(output)
 	if err != nil {
@@ -334,7 +342,8 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 	s.State = "ready"
 	s.PhoneticSpelling = spoken != text
 	s.MaxSpeed, s.Reviewed, s.Delivery = speed, false, delivery
-	if reason := reviewReason(speed, delivery); reason != "" {
+	s.TimingReview = timing.review
+	if reason := reviewReason(speed, delivery, timing.review); reason != "" {
 		activity.Printf(ctx, "Требуют прослушивания · %s · %s\n", l.ID, reason)
 	}
 	return s, nil
@@ -363,9 +372,37 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 	speed := 1.0
 	o.maxSpeed = &speed
 	// Для готового звука повторный проход через Vosk и OpenVoice не требуется.
-	if err = render(ctx, o, &recorder{}); err != nil {
+	if o.timing == nil {
+		err = render(ctx, o, &recorder{})
+		return o.text, speed, err
+	}
+	o.output = filepath.Join(dir, "finished.wav")
+	if err := p.renderTimedTake(ctx, l, text, o, dir); err != nil {
 		return "", 0, err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	txt := p.file(p.Paths.DubText, l.ID+".txt")
+	current, err := readTextFile(txt)
+	if err != nil {
+		return "", 0, err
+	}
+	if current != text {
+		return "", 0, errors.New("текст изменился во время синтеза, требуется повторная озвучка")
+	}
+	if o.timing.revised != "" {
+		// После прерывания между двумя заменами контрольные суммы прежнего
+		// состояния не совпадут и следующий запуск закончит эту реплику.
+		o.text = o.timing.revised
+		if err := atomicWrite(txt, []byte(o.text+"\n")); err != nil {
+			return "", 0, err
+		}
+	}
+	if err := os.Rename(o.output, output); err != nil {
+		return "", 0, err
+	}
+	activity.Printf(ctx, "Озвучено «%s». Сохранено %d отсчётов в %s.\n", o.text, o.timing.frames, output)
 	return o.text, speed, nil
 }
 
@@ -392,7 +429,7 @@ func qwenTake(ctx context.Context, dir string, frames int, synthesize func(path 
 			return path, nil
 		}
 	}
-	return "", fmt.Errorf("Qwen3-TTS достигла ограничения длины (%d кадров) во всех %d попытках", frames, len(seeds))
+	return "", fmt.Errorf("%w: Qwen3-TTS достигла ограничения длины (%d кадров) во всех %d попытках", errUnusableTake, frames, len(seeds))
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
@@ -549,7 +586,7 @@ func (p *profile) processSpeech(ctx context.Context, stage string) error {
 			r.mode = fullSpeech
 		}
 		r.releaseGrowingSessions(ctx)
-		return p.adaptLine(ctx, l, &r)
+		return p.adaptLine(ctx, l, &r, stage != "adapt")
 	}}
 	record := lineStep{audioStage, func(l lineSpec) (lineState, error) {
 		r.releaseGrowingSessions(ctx)

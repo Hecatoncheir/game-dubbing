@@ -442,7 +442,10 @@ func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 		in[0].start = max(0, in[0].start-ref.Rate/125)
 		in[0].end = min(src.frames(), in[0].end+ref.Rate/125)
 	}
-	sizes := balanceSpeech(in, out)
+	return writeFittedParts(ctx, src, in, out, balanceSpeech(in, out), ref, o, dir, output)
+}
+
+func writeFittedParts(ctx context.Context, src pcm16, in, out []span, sizes []int, ref wavInfo, o options, dir, output string) error {
 	result := pcm16{src.channels, src.rate, make([]byte, int(ref.Frames)*2*src.channels)}
 	next := out[0].start
 	for i, s := range in {

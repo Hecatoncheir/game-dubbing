@@ -72,7 +72,7 @@ func (m *dashboard) reviewLines() []string {
 		start := max(0, v.index-n+1)
 		for i := start; i < min(len(v.rows), start+n); i++ {
 			r := v.rows[i]
-			rows = append(rows, option(fmt.Sprintf("%s  %s · %s", reviewReason(r.speed, r.delivery), clean(r.line.Character), clean(r.line.ID)), i == v.index))
+			rows = append(rows, option(fmt.Sprintf("%s · %s  %s", clean(r.line.Character), clean(r.line.ID), reviewReason(r.speed, r.delivery, r.timing)), i == v.index))
 		}
 		return rows
 	}
@@ -89,7 +89,8 @@ func (m *dashboard) reviewLines() []string {
 		}
 		return []string{paint(accent, "Текст пробного дубля · "+mode), "Поставьте + перед ударной гласной, например зам+ок.", "", left + paint(accent, "▏") + string(v.draft[v.cursor:])}
 	}
-	rows := []string{fmt.Sprintf("%s · %s · %s", clean(r.line.Character), clean(r.line.ID), reviewReason(r.speed, r.delivery))}
+	rows := []string{fmt.Sprintf("%s · %s", clean(r.line.Character), clean(r.line.ID))}
+	rows = append(rows, strings.Split(ansi.Wrap(reviewReason(r.speed, r.delivery, r.timing), m.bodyWidth(), " "), "\n")...)
 	for _, row := range [][2]string{{"Оригинал", v.source}, {"Официальный субтитр", v.subtitle}, {"Текст дубляжа", v.prepared}} {
 		if row[1] != "" {
 			rows = append(rows, strings.Split(ansi.Wrap(row[0]+" · "+clean(row[1]), m.bodyWidth(), " "), "\n")...)
