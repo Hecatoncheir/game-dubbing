@@ -28,15 +28,17 @@ type voiceClip struct {
 	Timeline       bool
 }
 type voiceCorpus struct {
-	clips   []voiceClip
-	key     string
-	seconds float64
+	clips     []voiceClip
+	key       string
+	legacyKey string
+	seconds   float64
 }
 type adapterState struct {
 	Input      string
 	Clips      int
 	Seconds    float64
 	AdapterSHA string
+	Check      *cosyCheck `json:"check,omitempty"`
 }
 
 func (p *profile) needsAdapters(stage string) bool {
@@ -164,12 +166,21 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 	return voiceClip{l.ID, txt, hash, seconds, cinematic}, nil
 }
 
+type corpusMode int
+
+const (
+	prepareMissing corpusMode = iota
+	inspectForMenu
+	improveReady
+)
+
 func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
-	return p.collectCorpora(ctx, false, names...)
+	return p.collectCorpora(ctx, prepareMissing, names...)
 }
 
-func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...string) error {
+func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...string) error {
 	p.engine = engineFrom(ctx)
+	p.cosySources = nil
 	if p.engine == sileroTTS {
 		p.corpora, p.adapters = nil, nil
 		return ctx.Err()
@@ -177,6 +188,7 @@ func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...str
 	p.corpora = map[string]voiceCorpus{}
 	p.adapters = map[string]adapterState{}
 	missing := map[string]bool{}
+	checkSources := map[string]bool{}
 	for name := range p.Characters {
 		if len(names) > 0 && !slices.Contains(names, name) {
 			continue
@@ -190,14 +202,20 @@ func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...str
 		}
 		if state.AdapterSHA != "" {
 			p.adapters[name] = state
-			if improve && state.Clips < maxCosyClips {
+			if p.engine == cosyVoice && state.Clips < maxCosyClips && (mode == improveReady || mode == inspectForMenu && state.Check != nil) {
+				checkSources[name] = true
+			}
+			if mode == improveReady && state.Clips < maxCosyClips {
 				missing[name] = true
 			}
-		} else if !improve {
+		} else if mode != improveReady {
 			missing[name] = true
+			if p.engine == cosyVoice {
+				checkSources[name] = true
+			}
 		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 && len(checkSources) == 0 {
 		return ctx.Err()
 	}
 	overlap := map[string]bool{}
@@ -210,6 +228,21 @@ func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...str
 			for _, c := range t.Clips {
 				cinematic[c.Line] = true
 			}
+		}
+	}
+	if len(checkSources) > 0 {
+		keys, err := p.cosySourceKeys(ctx, checkSources, cinematic, overlap)
+		if err != nil {
+			return err
+		}
+		p.cosySources = keys
+		for name := range checkSources {
+			if p.cosyChecked(name) {
+				delete(missing, name)
+			}
+		}
+		if len(missing) == 0 {
+			return ctx.Err()
 		}
 	}
 	grouped := map[string][]voiceClip{}
@@ -283,8 +316,18 @@ func (p *profile) collectCorpora(ctx context.Context, improve bool, names ...str
 			recipe = signature(cosyCorpusRecipe, refHash, refs)
 		}
 		c.key = signature(recipe, p.SourceLanguage, c.clips)
+		if p.engine == cosyVoice {
+			c.legacyKey = c.key
+			refText, err := p.sourceText(strings.TrimSuffix(p.Characters[name].Reference, ".wav"))
+			if err != nil {
+				return err
+			}
+			if refText != "" {
+				c.key = signature(c.key, refText)
+			}
+		}
 		p.corpora[name] = c
-		if improve {
+		if mode == improveReady {
 			continue
 		}
 		state, err := p.cachedAdapter(name, c.key)

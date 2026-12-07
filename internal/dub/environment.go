@@ -37,9 +37,6 @@ func needed(p *profile, stage string) needs {
 	if stage == "lora" && p.engine == sileroTTS {
 		return 0
 	}
-	if stage == improveStage {
-		return training | asr
-	}
 	if stage == "subtitles" {
 		return pakReader
 	}
@@ -55,12 +52,15 @@ func needed(p *profile, stage string) needs {
 			return pakReader
 		}
 	}
-	if stage == "build" && p.engine == cosyVoice {
-		for _, s := range p.adapters {
-			if s.AdapterSHA != "" && s.Clips < maxCosyClips {
+	if stage == improveStage || stage == "build" && p.engine == cosyVoice {
+		for name := range p.adapters {
+			if p.needsCosyUpgrade(name) {
 				n |= training | asr
 				break
 			}
+		}
+		if stage == improveStage {
+			return n
 		}
 	}
 	if p.needsAdapters(stage) {

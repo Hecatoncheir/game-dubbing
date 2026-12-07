@@ -72,7 +72,7 @@ func TestAdapterIntegrityAndCorpusThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := adapterState{key, 24, 60, hash}
+	s := adapterState{Input: key, Clips: 24, Seconds: 60, AdapterSHA: hash}
 	raw, _ := json.Marshal(s)
 	if err = atomicWrite(filepath.Join(dir, "state.json"), raw); err != nil {
 		t.Fatal(err)

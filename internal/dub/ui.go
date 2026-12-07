@@ -49,7 +49,7 @@ func scanLibrary(ctx context.Context) tea.Msg {
 				return library{err: err}
 			}
 			g.name = g.profile.Game
-			g.err = g.profile.indexCorpora(activity.CheckRange(profileCtx, "Образцы голосов и LoRA", 0.8, 1))
+			g.err = g.profile.collectCorpora(activity.CheckRange(profileCtx, "Образцы голосов и LoRA", 0.8, 1), inspectForMenu)
 		}
 		l.games = append(l.games, g)
 		if ctx.Err() != nil {

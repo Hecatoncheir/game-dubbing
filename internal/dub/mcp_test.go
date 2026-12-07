@@ -128,7 +128,7 @@ func TestLoRAReuseAcrossEpisodes(t *testing.T) {
 			t.Fatal("для отсутствующей LoRA ожидается обход оригиналов")
 		}
 		data := []byte(engine.String())
-		s := adapterState{strings.Repeat("a", 64), 96, 210, textDigest(data)}
+		s := adapterState{Input: strings.Repeat("a", 64), Clips: 96, Seconds: 210, AdapterSHA: textDigest(data)}
 		cached := p.adapterFile("hero", s.Input)
 		if err := atomicWrite(cached, data); err != nil {
 			t.Fatal(err)

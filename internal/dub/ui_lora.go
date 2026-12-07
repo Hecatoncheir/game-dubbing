@@ -3,8 +3,9 @@ package dub
 import (
 	"context"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"slices"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func (m *dashboard) upgradeNames() []string {
@@ -14,7 +15,7 @@ func (m *dashboard) upgradeNames() []string {
 	}
 	var names []string
 	for n, s := range g.profile.adapters {
-		if s.AdapterSHA != "" && s.Clips < maxCosyClips {
+		if s.AdapterSHA != "" {
 			names = append(names, n)
 		}
 	}
@@ -25,7 +26,19 @@ func (m *dashboard) upgradeNames() []string {
 func (m *dashboard) startUpgrade() tea.Cmd {
 	names := m.upgradeNames()
 	if len(names) == 0 {
-		m.notice = "Все готовые LoRA уже достигли предела выборки"
+		m.notice = "В профиле пока нет готовых LoRA"
+		return nil
+	}
+	g := m.current()
+	actor := ""
+	label := g.name + " · Улучшение LoRA"
+	if m.upgradeIndex > 0 {
+		actor = names[min(m.upgradeIndex, len(names))-1]
+		label += " · " + actor
+		names = []string{actor}
+	}
+	if !slices.ContainsFunc(names, g.profile.needsCosyUpgrade) {
+		m.notice = "Повторная проверка этих LoRA не требуется"
 		return nil
 	}
 	if m.env == nil {
@@ -36,21 +49,14 @@ func (m *dashboard) startUpgrade() tea.Cmd {
 		m.offer(missing)
 		return nil
 	}
-	g := m.current()
 	root := g.root
-	actor := ""
-	label := g.name + " · Улучшение LoRA"
-	if m.upgradeIndex > 0 {
-		actor = names[min(m.upgradeIndex, len(names))-1]
-		label += " · " + actor
-	}
 	return m.startLive(label, improveStage, []gameEntry{*g}, func(ctx context.Context) error { return improveGame(ctx, root, actor) })
 }
 
 func (m *dashboard) upgradeLines() []string {
 	names := m.upgradeNames()
 	if len(names) == 0 {
-		return []string{"Готовых LoRA с выборкой меньше 800 пока нет."}
+		return []string{"В профиле пока нет готовых LoRA."}
 	}
 	lines := []string{paint(accent, "Улучшить LoRA"), paint(muted, "Действующий голос заменится, если новый получит меньшую ошибку на тех же контрольных репликах.")}
 	visible := max(1, m.bodyHeight()-len(lines))
@@ -59,7 +65,17 @@ func (m *dashboard) upgradeLines() []string {
 		label := fmt.Sprintf("Все готовые персонажи · %d", len(names))
 		if i > 0 {
 			n := names[i-1]
-			label = fmt.Sprintf("%s · %d записей", clean(n), m.current().profile.adapters[n].Clips)
+			p := m.current().profile
+			s := p.adapters[n]
+			label = fmt.Sprintf("%s · %d записей", clean(n), s.Clips)
+			switch {
+			case s.Clips >= maxCosyClips:
+				label += " · достигнут предел выборки"
+			case p.cosyChecked(n):
+				label += " · проверена · " + clean(s.Check.Result)
+			case s.Check != nil:
+				label += " · требуется проверка изменений"
+			}
 		}
 		lines = append(lines, option(label, i == m.upgradeIndex))
 	}

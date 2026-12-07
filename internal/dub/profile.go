@@ -125,6 +125,7 @@ type profile struct {
 	needsReading      bool
 	originalHashes    map[string]string
 	corpora           map[string]voiceCorpus
+	cosySources       map[string]string
 	adapters          map[string]adapterState
 	trainer           *models.QwenTrainer
 	engine            ttsEngine

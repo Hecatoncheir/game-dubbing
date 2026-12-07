@@ -367,7 +367,7 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 		if active.AdapterSHA == "" {
 			return s, saveJSON(filepath.Join(dir, "state.json"), s)
 		}
-		return active, saveJSON(filepath.Join(cache, "last-check.json"), corpusCheck{c.key, active.AdapterSHA, len(rows), reason})
+		return p.saveCosyCheck(ctx, name, active, c.key, reason)
 	}
 	if !enoughClips(s.Clips, s.Seconds) {
 		return keep("недостаточно чистых записей")
@@ -414,7 +414,11 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 	if err = saveJSON(filepath.Join(dir, c.key+".corpus.json"), report); err != nil {
 		return active, err
 	}
-	return s, saveJSON(filepath.Join(dir, "state.json"), s)
+	reason := "LoRA обучена на этих исходниках"
+	if active.AdapterSHA != "" {
+		reason = "установлена улучшенная LoRA"
+	}
+	return p.saveCosyCheck(ctx, name, s, c.key, reason)
 }
 
 func (p *profile) improveCosy(ctx context.Context, name string) error {
@@ -425,13 +429,13 @@ func (p *profile) improveCosy(ctx context.Context, name string) error {
 		}
 		only = []string{name}
 	}
-	if err := p.collectCorpora(ctx, true, only...); err != nil {
+	if err := p.collectCorpora(ctx, improveReady, only...); err != nil {
 		return err
 	}
 	defer p.closeCosy()
 	names := slices.Sorted(maps.Keys(p.corpora))
-	if len(names) == 0 {
-		activity.Printf(ctx, "Нет готовых LoRA для улучшения: новые голоса готовятся на этапе lora, предел выборки — %d\n", maxCosyClips)
+	if skipped := len(p.adapters) - len(names); skipped > 0 {
+		activity.Printf(ctx, "Готовые LoRA · повторная проверка не требуется: %d\n", skipped)
 	}
 	for i, n := range names {
 		if err := nextUnit(ctx); err != nil {
@@ -439,14 +443,20 @@ func (p *profile) improveCosy(ctx context.Context, name string) error {
 		}
 		activity.Step(ctx, loraStage, i, len(names), n)
 		c, s := p.corpora[n], p.adapters[n]
-		var check corpusCheck
-		path := p.file(".game-dubbing", filepath.Join("cosy-corpora", n, "last-check.json"))
-		err := readJSON(path, &check)
-		if err != nil && !os.IsNotExist(err) {
+		reason, err := p.previousCosyResult(n, c, s)
+		if err != nil {
 			return err
 		}
-		if s.Input == c.key || check.Input == c.key && check.Active == s.AdapterSHA || !enoughClips(len(c.clips), c.seconds) {
-			activity.Printf(ctx, "%s · сохранена действующая LoRA\n", n)
+		if reason == "" && !enoughClips(len(c.clips), c.seconds) {
+			reason = "недостаточно исходных записей для улучшения"
+		}
+		if reason != "" {
+			next, err := p.saveCosyCheck(ctx, n, s, c.key, reason)
+			if err != nil {
+				return err
+			}
+			p.adapters[n] = next
+			activity.Printf(ctx, "%s · %s\n", n, reason)
 			continue
 		}
 		tmp, err := os.MkdirTemp(p.adapterDir(n), ".training-")
