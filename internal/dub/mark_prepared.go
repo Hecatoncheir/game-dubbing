@@ -54,7 +54,7 @@ func (r *recorder) ensureAccents(ctx context.Context) error {
 }
 
 func (p *profile) markPrepared(ctx context.Context) error {
-	if p.lineCount(accentStage) == p.Progress.Adapted {
+	if p.lineCount(accentStage) == p.lineTotal(accentStage) {
 		return nil
 	}
 	var r recorder

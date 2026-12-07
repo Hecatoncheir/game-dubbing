@@ -10,6 +10,7 @@ import (
 )
 
 type Event struct {
+	Retry                      bool
 	Game, Stage, Item, Message string
 	Done, Total                int
 }
@@ -54,6 +55,15 @@ func Printf(ctx context.Context, format string, args ...any) {
 	fmt.Print(message)
 }
 
+// Retryf отмечает повтор работы в наблюдаемом задании и в терминале.
+func Retryf(ctx context.Context, format string, args ...any) {
+	if !Enabled(ctx) {
+		Printf(ctx, format, args...)
+		return
+	}
+	Send(ctx, Event{Message: strings.TrimSpace(fmt.Sprintf(format, args...)), Retry: true})
+}
+
 type diagnostics struct{ ctx context.Context }
 
 func (d diagnostics) Write(p []byte) (int, error) {
@@ -73,4 +83,16 @@ func Stderr(ctx context.Context) io.Writer {
 		return io.MultiWriter(os.Stderr, diagnostics{ctx})
 	}
 	return os.Stderr
+}
+
+// Saved сообщает наблюдателю о завершении записи контрольной точки.
+type savedKey struct{}
+
+func ObserveSaved(ctx context.Context, fn func(string, string, error)) context.Context {
+	return context.WithValue(ctx, savedKey{}, fn)
+}
+func Saved(ctx context.Context, stage, id string, err error) {
+	if fn, ok := ctx.Value(savedKey{}).(func(string, string, error)); ok {
+		fn(stage, id, err)
+	}
 }

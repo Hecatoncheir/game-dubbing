@@ -116,6 +116,7 @@ type spec struct {
 }
 type profile struct {
 	spec
+	focus             []lineSpec // Ограничивает обработку, полный профиль сохраняется в контрольной точке.
 	root              string
 	document          yaml.Node
 	voices            map[string]characterFiles
@@ -435,4 +436,8 @@ func signature(fields ...any) string {
 		panic(err)
 	} // Входы — только строки, числа и спецификация упаковки.
 	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func hexID(s string, size int) bool {
+	return len(s) == size && strings.Trim(s, "0123456789abcdef") == ""
 }

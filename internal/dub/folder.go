@@ -181,6 +181,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 			return errors.Join(append(failures, err)...)
 		}
 		done++
+		activity.Saved(ctx, audioStage, l.ID, nil)
 		activity.Step(ctx, audioStage, done, len(lines), "")
 	}
 	return errors.Join(failures...)

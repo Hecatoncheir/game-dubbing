@@ -711,6 +711,7 @@ func doctor(ctx context.Context) error {
 const cliHelp = `Русская озвучка игр
 
   go run main.go                            Открыть меню игр и проверить окружение
+  go run main.go mcp [--games Games]        Запустить локальный MCP-сервер
   go run main.go doctor                     Проверить программы, модели и сервер Ollama
   go run main.go build                      Собрать все игры без меню
   go run main.go stress                     Расставить ударения в подготовленных текстах всех игр

@@ -421,7 +421,7 @@ func qwenTake(ctx context.Context, dir string, frames int, synthesize func(path 
 			return "", err
 		}
 		if i > 0 {
-			activity.Printf(ctx, "Qwen3-TTS · достигнут лимит %d кадров · попытка %d/%d с seed=%d\n", frames, i+1, len(seeds), seed)
+			activity.Retryf(ctx, "Qwen3-TTS · достигнут лимит %d кадров · попытка %d/%d с seed=%d\n", frames, i+1, len(seeds), seed)
 		}
 		path := filepath.Join(dir, fmt.Sprintf("voice-%d.wav", seed))
 		if err := synthesize(path, seed); err != nil {
@@ -442,7 +442,11 @@ func processGame(ctx context.Context, root, stage, steam string) error {
 	return withRAM(ctx, func(ctx context.Context) error { return processProfile(ctx, root, stage, steam) })
 }
 
-func processProfile(ctx context.Context, root, stage, steam string) (result error) {
+func processProfile(ctx context.Context, root, stage, steam string) error {
+	return processProfileInFolder(ctx, root, stage, steam, "")
+}
+
+func processProfileInFolder(ctx context.Context, root, stage, steam, folder string) (result error) {
 	if stage == "lora" && engineFrom(ctx) == sileroTTS {
 		return errors.New("Silero использует отпечатки OpenVoice V2. Выберите этап characters или движок с поддержкой LoRA")
 	}
@@ -464,6 +468,24 @@ func processProfile(ctx context.Context, root, stage, steam string) (result erro
 	}
 	if err := p.inspect(ctx); err != nil {
 		return err
+	}
+	if folder != "" {
+		found := false
+		p.focus = []lineSpec{}
+		for _, l := range p.Lines {
+			if inFolder(l.ID, folder) {
+				found = true
+				if p.Progress.Lines[l.ID].State != "ready" {
+					p.focus = append(p.focus, l)
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("в папке %s нет реплик профиля", folder)
+		}
+		if len(p.focus) == 0 {
+			return p.save()
+		}
 	}
 	if speeds, err := p.loggedSpeeds(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -557,12 +579,31 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 			return err
 		}
 	}
+	var speakers []string
+	if p.focus != nil {
+		set := map[string]bool{}
+		for _, l := range p.focus {
+			if p.Progress.Lines[l.ID].State != "ready" {
+				set[l.Character] = true
+			}
+		}
+		if len(set) == 0 {
+			return nil
+		}
+		speakers = slices.Sorted(maps.Keys(set))
+	}
 	if p.needsAdapters(stage) {
-		if err := p.prepareTakeAdapters(ctx); err != nil || stage == "lora" {
+		if err := p.prepareTakeAdapters(ctx, speakers...); err != nil || stage == "lora" {
 			return err
 		}
 	}
-	if err := p.prepareVoices(ctx); err != nil || stage == "characters" {
+	var err error
+	if p.focus != nil {
+		err = p.prepareFolderVoices(ctx, speakers)
+	} else {
+		err = p.prepareVoices(ctx)
+	}
+	if err != nil || stage == "characters" {
 		return err
 	}
 	var asr transcriber
@@ -596,7 +637,7 @@ func (p *profile) processSpeech(ctx context.Context, stage string) error {
 		r.releaseGrowingSessions(ctx)
 		return p.renderPreparedLine(ctx, l, p.Progress.Lines[l.ID], &r)
 	}}
-	if stage == "build" {
+	if stage == "build" || p.focus != nil {
 		return p.processLines(ctx, adapt, record)
 	}
 	if err := p.processLines(ctx, adapt); err != nil || stage == "adapt" {
@@ -625,7 +666,23 @@ func (step lineStep) needed(s lineState) bool {
 	}
 }
 
+func (p *profile) workLines() []lineSpec {
+	if p.focus != nil {
+		return p.focus
+	}
+	return p.Lines
+}
 func (p *profile) lineCount(stage string) int {
+	if p.focus != nil {
+		count := 0
+		for _, l := range p.focus {
+			s := p.Progress.Lines[l.ID]
+			if (stage != accentStage || s.Adapted) && !(lineStep{stage: stage}).needed(s) {
+				count++
+			}
+		}
+		return count
+	}
 	switch stage {
 	case accentStage:
 		n := 0
@@ -646,9 +703,18 @@ func (p *profile) lineCount(stage string) int {
 
 func (p *profile) lineTotal(stage string) int {
 	if stage == accentStage {
+		if p.focus != nil {
+			n := 0
+			for _, l := range p.focus {
+				if p.Progress.Lines[l.ID].Adapted {
+					n++
+				}
+			}
+			return n
+		}
 		return p.Progress.Adapted
 	}
-	return len(p.Lines)
+	return len(p.workLines())
 }
 
 func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
@@ -659,7 +725,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 	}
 	activity.Printf(ctx, "%s — %s\n", p.Game, strings.Join(names, " → "))
 	var failures []error
-	for i, l := range p.Lines {
+	for i, l := range p.workLines() {
 		for _, step := range steps {
 			if err := nextUnit(ctx); err != nil {
 				return errors.Join(append(failures, err)...)
@@ -674,6 +740,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 			}
 			activity.Log(ctx, "Прогресс сохранён", "этап", step.stage, "реплика", l.ID, "состояние", p.Progress.Lines[l.ID].State,
 				"время", time.Since(start).Round(time.Millisecond), "ошибка", workErr)
+			activity.Saved(ctx, step.stage, l.ID, workErr)
 			activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), "")
 			if workErr != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
@@ -689,7 +756,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 
 func (p *profile) runLineStep(ctx context.Context, step lineStep, l lineSpec, index int) error {
 	activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), l.Character+" · "+l.ID)
-	activity.Printf(ctx, "  [%d/%d] %s · %s · %s\n", index+1, len(p.Lines), step.stage, l.Character, l.ID)
+	activity.Printf(ctx, "  [%d/%d] %s · %s · %s\n", index+1, len(p.workLines()), step.stage, l.Character, l.ID)
 	state, err := step.run(l)
 	err = activity.CommandError(ctx, err)
 	if err == nil && state.State == "blocked" {

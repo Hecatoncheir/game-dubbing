@@ -1,0 +1,152 @@
+package dub
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestMCPCompareAndSelectEarlierTake(t *testing.T) {
+	ctx := context.Background()
+	p, item, _ := reviewFixture(t)
+	api := dubbingMCP{filepath.Dir(p.root)}
+	game := filepath.Base(p.root)
+	id := item.line.ID
+	b, _, err := p.takeBasis(item.line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variant := func(text string) string {
+		wav := []byte(text)
+		v := reviewTake{ID: id, Text: text, Spoken: text, Audio: textDigest(wav), Speed: 1.75, Engine: "cosyvoice3", Basis: &b}
+		if err := atomicWrite(p.reviewPath(id, "mcp/"+v.Audio+".wav"), wav); err != nil {
+			t.Fatal(err)
+		}
+		key := signature(v)
+		if err := writeTake(p.reviewPath(id, "mcp/"+key+".json"), v); err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	first := variant("П+ервый.")
+	second := variant("Втор+ой.")
+	if first == second {
+		t.Fatal("перезаписана первая проба")
+	}
+	found, err := api.search(ctx, searchArg{Game: game, Query: "текущий", Character: item.line.Character})
+	if err != nil || found["total"] != 1 {
+		t.Fatal(found, err)
+	}
+	queue, err := api.review(ctx, reviewArg{Game: game, MinSpeed: 1.5})
+	if err != nil || queue["total"] != 1 {
+		t.Fatal(queue, err)
+	}
+	choice := choiceArg{game, id, first, signature(b)}
+	prepared := p.file(p.Paths.DubText, id+".txt")
+	if err := atomicWrite(prepared, []byte("Новая правка")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.selectTake(ctx, choice); err == nil {
+		t.Fatal("устаревшая проба принята")
+	}
+	if err := atomicWrite(prepared, []byte(b.Prepared)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.selectTake(ctx, choice); err != nil {
+		t.Fatal(err)
+	}
+	txt, _ := readTextFile(prepared)
+	wav, _ := os.ReadFile(p.file(p.Paths.Translate, id+".wav"))
+	if txt != "П+ервый." || string(wav) != txt {
+		t.Fatal(txt, string(wav))
+	}
+	queue, err = api.review(ctx, reviewArg{Game: game})
+	if err != nil || queue["total"] != 0 {
+		t.Fatal(queue, err)
+	}
+}
+
+func TestMCPJobLivenessAndStop(t *testing.T) {
+	root := t.TempDir()
+	a := dubbingMCP{root}
+	id, _ := jobID()
+	game := "Game"
+	if err := os.Mkdir(filepath.Join(root, game), 0700); err != nil {
+		t.Fatal(err)
+	}
+	arg := jobArg{game, id}
+	dir, err := a.jobDir(arg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, "alive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err = saveJSON(filepath.Join(dir, "status.json"), jobReport{Job: id, State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.stop(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	s, err := jobState(dir)
+	if err != nil || s.State != "stopping" {
+		t.Fatal(s, err)
+	}
+	f.Close()
+	s, err = jobState(dir)
+	if err != nil || s.State != "interrupted" {
+		t.Fatal(s, err)
+	}
+	if _, err = a.jobDir(jobArg{game, "../../data"}); err == nil {
+		t.Fatal("принят посторонний путь")
+	}
+	if _, err = a.root("../Game"); err == nil {
+		t.Fatal("принят посторонний профиль")
+	}
+}
+
+func TestLoRAReuseAcrossEpisodes(t *testing.T) {
+	p := profile{root: t.TempDir(), spec: spec{Characters: map[string]character{"hero": {}}, Paths: gamePaths{Characters: "characters", Original: "original"}, Lines: []lineSpec{{ID: "episode-04/new", Character: "hero"}}}}
+	// Каталог вместо WAV вызвал бы ошибку при открытии выборки.
+	if err := os.MkdirAll(p.file(p.Paths.Original, "episode-04/new.wav"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice} {
+		p.engine = engine
+		ctx := withEngine(context.Background(), engine)
+		if err := p.indexCorpora(ctx); err == nil {
+			t.Fatal("для отсутствующей LoRA ожидается обход оригиналов")
+		}
+		data := []byte(engine.String())
+		s := adapterState{strings.Repeat("a", 64), 96, 210, textDigest(data)}
+		cached := p.adapterFile("hero", s.Input)
+		if err := atomicWrite(cached, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveJSON(filepath.Join(p.adapterDir("hero"), "state.json"), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.prepareTakeAdapters(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.corpora) != 0 || p.takeAdapter("hero") != cached {
+			t.Fatal("готовая LoRA поставлена на повторное обучение")
+		}
+		if err := atomicWrite(cached, []byte("повреждено")); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.indexCorpora(ctx); err == nil {
+			t.Fatal("повреждённые веса помечены готовыми")
+		}
+	}
+}

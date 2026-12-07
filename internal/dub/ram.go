@@ -144,7 +144,7 @@ func resumeOnRAM(ctx context.Context, read func() string, poll time.Duration, wo
 		if err := waitAfterRAM(ctx, read, poll, pause); err != nil {
 			return err
 		}
-		activity.Printf(ctx, "ОЗУ доступна. Продолжаю с сохранённого места\n")
+		activity.Retryf(ctx, "ОЗУ доступна. Продолжаю с сохранённого места\n")
 		if ctx.Value(ramRecoveryKey{}) == nil {
 			ctx = context.WithValue(ctx, ramRecoveryKey{}, true)
 		}

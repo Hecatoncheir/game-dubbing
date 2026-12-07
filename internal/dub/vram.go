@@ -89,7 +89,7 @@ func resumeOnVRAM(ctx context.Context, progress func() int, work func(context.Co
 		if waitErr := shortage.wait(ctx); waitErr != nil {
 			return waitErr
 		}
-		activity.Printf(ctx, "Видеопамяти достаточно. Продолжаю с сохранённого места\n")
+		activity.Retryf(ctx, "Видеопамяти достаточно. Продолжаю с сохранённого места\n")
 	}
 }
 

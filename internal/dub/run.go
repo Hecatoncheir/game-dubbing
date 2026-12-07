@@ -157,6 +157,10 @@ func Run(ctx context.Context, args []string) error {
 		default:
 			return runAllGames(ctx, "Games", args[0])
 		}
+	case "mcp":
+		return runMCP(ctx, args[1:])
+	case "mcp-worker":
+		return runMCPWorker(ctx, args[1:])
 	case "game":
 		return runGame(ctx, args[1:])
 	}

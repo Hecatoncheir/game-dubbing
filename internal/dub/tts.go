@@ -69,6 +69,17 @@ func cosyPrompt(text string) string {
 	})
 }
 
+func (e ttsEngine) prompt(text, subtitle string) string {
+	switch e {
+	case qwenTTS:
+		return qwenPrompt(text)
+	case sileroTTS:
+		return sileroPrompt(text)
+	default:
+		return cosyBreathing(cosyPrompt(text), subtitle)
+	}
+}
+
 func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir string) (string, error) {
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
 	if engineFrom(ctx) == cosyVoice {
@@ -103,7 +114,7 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 	case qwenTTS:
 		return p.synthesizeQwen(ctx, character, o, dir, reference, adapter, mode)
 	}
-	prompt := cosyBreathing(cosyPrompt(o.text), o.subtitle)
+	prompt := cosyVoice.prompt(o.text, o.subtitle)
 	activity.Printf(ctx, "CosyVoice 3 · %s · %s · текст для синтеза: «%s»\n", character, mode, prompt)
 	out := filepath.Join(dir, "cosy.wav")
 	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter)
@@ -194,12 +205,12 @@ func (p *profile) onCosyDevice(ctx context.Context, run func(context.Context) er
 	}
 	p.closeCosy()
 	p.cosyCPUOnly = true
-	activity.Printf(ctx, "CosyVoice 3 переходит на CPU до конца операции · %v\n", err)
+	activity.Retryf(ctx, "CosyVoice 3 переходит на CPU до конца операции · %v\n", err)
 	return run(models.WithDevice(ctx, models.CPU))
 }
 
 func (p *profile) synthesizeQwen(ctx context.Context, character string, o options, dir, reference, adapter, mode string) (string, error) {
-	prompt := qwenPrompt(o.text)
+	prompt := qwenTTS.prompt(o.text, o.subtitle)
 	if p.qwen == nil {
 		runtime, err := models.PrepareQwen(ctx)
 		if err != nil {
@@ -264,7 +275,7 @@ func (p *profile) synthesizeSilero(ctx context.Context, character, reference str
 	if err != nil {
 		return "", err
 	}
-	prompt := sileroPrompt(o.text)
+	prompt := sileroTTS.prompt(o.text, o.subtitle)
 	activity.Action(ctx, "Silero TTS синтезирует речь")
 	activity.Printf(ctx, "Silero TTS · %s · %s · текст для синтеза: «%s»\n", character, speaker, prompt)
 	budget, err := speechBudget(ctx, 768*mib, 256*mib, "Озвучка Silero TTS")

@@ -108,6 +108,9 @@ func lockProfile(root, stage string) (*profile, *os.File, error) {
 }
 
 type reviewTake struct {
+	Prompt                                        string       `json:",omitempty"`
+	Basis                                         *takeBasis   `json:",omitempty"`
+	Engine                                        string       `json:",omitempty"`
 	Delivery                                      deliveryMode `json:",omitempty"`
 	ID, BaseInput, BaseAudio, BaseWords, BaseText string
 	Text, Spoken, Audio                           string
@@ -147,7 +150,7 @@ func validTake(t reviewTake) bool {
 		return false
 	}
 	if t.UseOriginal {
-		return t.BaseAudio != "" && t.BaseInput != ""
+		return t.Basis != nil || t.BaseAudio != "" && t.BaseInput != ""
 	}
 	return t.Text != "" && t.Spoken != "" && t.Speed >= 1
 }
@@ -338,6 +341,9 @@ func (p *profile) resumeReview() error {
 }
 
 func (p *profile) applyTake(l lineSpec, t reviewTake) error {
+	if t.Basis != nil {
+		return p.applyNamedTake(l, t)
+	}
 	p.inspectVoices()
 	old := p.Progress.Lines[l.ID]
 	if old.Audio == t.Audio && old.Reviewed && old.UseOriginal == t.UseOriginal && p.inspectLine(l, old).State == "ready" {

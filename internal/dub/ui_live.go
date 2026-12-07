@@ -60,7 +60,7 @@ func newRunProgress(label, stage string, games []gameEntry) *runProgress {
 			continue
 		}
 		if p.needsAdapters(stage) {
-			put(loraStage, len(p.adapters), len(p.Characters))
+			put(loraStage, 0, len(p.Characters)-len(p.adapters))
 		}
 		if stage == "lora" {
 			continue

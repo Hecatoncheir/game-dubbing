@@ -17,9 +17,18 @@ func StopRequested(ctx context.Context) <-chan struct{} {
 	return stop
 }
 
+type boundaryCheckKey struct{}
+
+// Проверка межпроцессного запроса в самой точке сохранения дополняет канал для ожиданий.
+func WithBoundaryCheck(ctx context.Context, check func() bool) context.Context {
+	return context.WithValue(ctx, boundaryCheckKey{}, check)
+}
 func NextUnit(ctx context.Context) error {
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
+	}
+	if check, ok := ctx.Value(boundaryCheckKey{}).(func() bool); ok && check() {
+		return context.Canceled
 	}
 	select {
 	case <-StopRequested(ctx):

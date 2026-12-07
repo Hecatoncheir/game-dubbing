@@ -161,6 +161,29 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		p.corpora, p.adapters = nil, nil
 		return ctx.Err()
 	}
+	p.corpora = map[string]voiceCorpus{}
+	p.adapters = map[string]adapterState{}
+	missing := map[string]bool{}
+	for name := range p.Characters {
+		if len(names) > 0 && !slices.Contains(names, name) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state, err := p.cachedAdapter(name, "")
+		if err != nil {
+			return err
+		}
+		if state.AdapterSHA != "" {
+			p.adapters[name] = state
+		} else {
+			missing[name] = true
+		}
+	}
+	if len(missing) == 0 {
+		return ctx.Err()
+	}
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {
@@ -178,7 +201,7 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if len(names) > 0 && !slices.Contains(names, l.Character) {
+		if !missing[l.Character] {
 			continue
 		}
 		if l.ID+".wav" == p.Characters[l.Character].Reference {
@@ -192,15 +215,13 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 			grouped[l.Character] = append(grouped[l.Character], clip)
 		}
 	}
-	p.corpora = map[string]voiceCorpus{}
-	p.adapters = map[string]adapterState{}
 	checked := len(p.Lines)
 	for name := range p.Characters {
 		if report != nil {
 			report("", float64(checked)/float64(len(p.Lines)+len(p.Characters)))
 		}
 		checked++
-		if len(names) > 0 && !slices.Contains(names, name) {
+		if !missing[name] {
 			continue
 		}
 		all := grouped[name]
@@ -264,11 +285,11 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 		return adapterState{}, err
 	}
 	var s adapterState
-	if json.Unmarshal(data, &s) != nil || s.Input != key {
+	if json.Unmarshal(data, &s) != nil || !hexID(s.Input, 64) || key != "" && s.Input != key {
 		return adapterState{}, nil
 	}
 	if s.AdapterSHA == "" {
-		if enoughClips(s.Clips, s.Seconds) {
+		if key == "" || enoughClips(s.Clips, s.Seconds) {
 			return adapterState{}, nil
 		}
 		return s, nil
@@ -276,9 +297,9 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 	if len(s.AdapterSHA) != 64 || !enoughClips(s.Clips, s.Seconds) {
 		return adapterState{}, nil
 	}
-	h, err := fileDigest(p.adapterFile(name, key))
+	h, err := fileDigest(p.adapterFile(name, s.Input))
 	if legacy && os.IsNotExist(err) {
-		h, err = fileDigest(p.file(legacyLoRA, filepath.Join(name, key+".gguf")))
+		h, err = fileDigest(p.file(legacyLoRA, filepath.Join(name, s.Input+".gguf")))
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return adapterState{}, err
@@ -436,21 +457,32 @@ func (p *profile) prepareTakeAdapters(ctx context.Context, names ...string) erro
 }
 
 func (p *profile) prepareAdapters(ctx context.Context) error {
-	names := slices.Sorted(maps.Keys(p.corpora))
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(p.corpora)) {
+		if _, ready := p.adapters[name]; !ready {
+			names = append(names, name)
+		}
+	}
+	trained := 0
+	for _, s := range p.adapters {
+		if s.AdapterSHA != "" {
+			trained++
+		}
+	}
+	activity.Printf(ctx, "%s · используются готовые LoRA: %d · по образцу: %d · осталось подготовить: %d\n", p.engine, trained, len(p.adapters)-trained, len(names))
+	if len(names) == 0 {
+		return ctx.Err()
+	}
 	for i, name := range names {
 		if err := nextUnit(ctx); err != nil {
 			return err
 		}
 		activity.Step(ctx, loraStage, i, len(names), name)
-		s, ok := p.adapters[name]
-		if !ok {
-			var err error
-			s, err = p.prepareAdapter(ctx, name, p.corpora[name])
-			if err != nil {
-				return fmt.Errorf("LoRA %s: %w", name, err)
-			}
-			p.adapters[name] = s
+		s, err := p.prepareAdapter(ctx, name, p.corpora[name])
+		if err != nil {
+			return fmt.Errorf("LoRA %s: %w", name, err)
 		}
+		p.adapters[name] = s
 		mode := "озвучка по образцу"
 		if s.AdapterSHA != "" {
 			mode = "LoRA готова"
