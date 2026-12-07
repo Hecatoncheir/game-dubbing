@@ -172,7 +172,7 @@ func (m *dashboard) pageLines() []string {
 		return m.live.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	if m.loading {
-		return []string{paint(accent, "Проверяю профили, программы и модели…")}
+		return m.startup.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	switch m.page {
 	case folderPage:
@@ -252,6 +252,9 @@ func (m *dashboard) View() string {
 	rows := []string{line(paint(accent, "Русская озвучка") + " · " + device + paint(muted, status)), rule}
 	body := m.pageLines()
 	scroll := m.scroll
+	if m.loading {
+		scroll = 0
+	}
 	if m.showResources {
 		scroll = m.resourceScroll
 	}

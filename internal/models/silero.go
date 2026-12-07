@@ -44,7 +44,7 @@ func SileroStatus(ctx context.Context) (runtime, weights bool) {
 	if err != nil {
 		return false, false
 	}
-	return s.envReady(ctx), modelWeightReady(filepath.Join(s.root, sileroFile), sileroHash)
+	return s.envReady(ctx), modelWeightReady(ctx, filepath.Join(s.root, sileroFile), sileroHash)
 }
 
 func PrepareSilero(ctx context.Context) (*SileroRuntime, error) {
@@ -79,7 +79,7 @@ func PrepareSilero(ctx context.Context) (*SileroRuntime, error) {
 			return nil, fmt.Errorf("установка окружения Silero TTS: %w", err)
 		}
 	}
-	if !modelWeightReady(filepath.Join(s.root, sileroFile), sileroHash) {
+	if !modelWeightReady(ctx, filepath.Join(s.root, sileroFile), sileroHash) {
 		b := bundle{"https://models.silero.ai/models/tts/ru/" + sileroFile, []artifact{{sileroFile, "", sileroHash}}}
 		if err := prepare(ctx, s.root, b); err != nil {
 			return nil, err
@@ -96,6 +96,8 @@ func (s *SileroRuntime) Synthesize(ctx context.Context, text, speaker, output st
 	} else {
 		env = append(env, "CUDA_VISIBLE_DEVICES=")
 	}
-	return modelCommand(ctx, env, filepath.Join(s.env, "bin/python"), "-I", "-c", sileroScript,
-		filepath.Join(s.root, sileroFile), device, strconv.FormatUint(budget, 10), speaker, text, output)
+	return RunInference(ctx, "Silero TTS", speechTimeout(text), func(call context.Context) error {
+		return modelCommand(call, env, filepath.Join(s.env, "bin/python"), "-I", "-c", sileroScript,
+			filepath.Join(s.root, sileroFile), device, strconv.FormatUint(budget, 10), speaker, text, output)
+	})
 }

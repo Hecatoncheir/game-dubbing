@@ -33,7 +33,7 @@ func plausibleNameReading(name, reading string) bool {
 	return len(parts) >= len(strings.Fields(name)) && len(parts) <= len([]rune(name))
 }
 
-// При трёх отклонённых ответах модели даём Vosk проверяемое приближённое
+// При трёх отклонённых ответах модели используем приближённое
 // чтение по написанию. Числа и смешанные обозначения обрабатываются отдельно.
 var latinSounds = strings.NewReplacer(
 	"shch", "щ", "sch", "ш", "sh", "ш", "ch", "ч", "ph", "ф", "th", "т", "kh", "х",

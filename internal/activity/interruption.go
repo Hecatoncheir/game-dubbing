@@ -6,6 +6,29 @@ import (
 	"os/exec"
 )
 
+type stopAfterUnitKey struct{}
+
+func WithGracefulStop(ctx context.Context, stop <-chan struct{}) context.Context {
+	return context.WithValue(ctx, stopAfterUnitKey{}, stop)
+}
+
+func StopRequested(ctx context.Context) <-chan struct{} {
+	stop, _ := ctx.Value(stopAfterUnitKey{}).(<-chan struct{})
+	return stop
+}
+
+func NextUnit(ctx context.Context) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	select {
+	case <-StopRequested(ctx):
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
 // CommandContext может вернуть код завершения остановленного процесса.
 func CommandError(ctx context.Context, err error) error {
 	var exit *exec.ExitError

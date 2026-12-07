@@ -48,7 +48,7 @@ func TestFolderMenuRecursiveSelection(t *testing.T) {
 	if got := m.folder.tree.lines(p, m.folder.dir); !slices.Equal(got, p.Lines[1:3]) {
 		t.Fatal("очередь включает другую ветку или реплику без TXT", got)
 	}
-	if n := m.folderNeeds(); n != speech|accents {
+	if n := m.folderNeeds(); n != speech|fitAudio|accents {
 		t.Fatalf("для готовых TXT с готовым голосом запрошены лишние зависимости: %d", n)
 	}
 	key("j")

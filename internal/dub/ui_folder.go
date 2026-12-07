@@ -70,10 +70,10 @@ func (m *dashboard) openFolder() tea.Cmd {
 
 func (m *dashboard) folderNeeds() needs {
 	p, f := m.current().profile, m.folder
-	n := speech
+	n := fitAudio | speech
 	seen := map[string]bool{}
 	for _, l := range f.tree.lines(p, f.dir) {
-		if p.Progress.Lines[l.ID].AccentText == "" {
+		if !l.Exact || p.Progress.Lines[l.ID].AccentText == "" {
 			n |= accents
 		}
 		if !seen[l.Character] {

@@ -2,14 +2,28 @@ package dub
 
 import (
 	"context"
+	"path/filepath"
 
 	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-const accentVersion = "vosk-0.9/ruaccent-tiny2.1-lexicon-v2"
+const accentVersion = "ruaccent-tiny2.1-lexicon-v3"
+const legacyAccentVersion = "vosk-0.9/ruaccent-tiny2.1-lexicon-v2"
 
 func accentSignature(text string) string { return signature(accentVersion, text) }
+
+// Синтез и классификатор ударений используют одну среду ONNX и общий словарь.
+func (r *recorder) markForTake(ctx context.Context, text string) (string, error) {
+	if engineFrom(ctx) == sileroTTS {
+		r.close()
+		defer r.close()
+	}
+	if err := r.ensureAccents(ctx); err != nil {
+		return "", err
+	}
+	return r.frontend.markStress(ctx, text, r.chooseStress)
+}
 
 // Разметке нужны только словари и классификатор омографов.
 func (r *recorder) ensureAccents(ctx context.Context) error {
@@ -17,13 +31,19 @@ func (r *recorder) ensureAccents(ctx context.Context) error {
 		return nil
 	}
 	ctx = models.WithDevice(ctx, models.CPU)
-	root, err := models.Accent(ctx)
+	root, err := models.Root()
 	if err != nil {
 		return err
 	}
-	r.frontend, err = loadSpeechText(ctx, root)
-	if err != nil {
-		return err
+	if r.frontend == nil {
+		if _, err := models.Accent(ctx); err != nil {
+			return err
+		}
+		v := &accentLexicon{}
+		if err := v.loadAccentDictionaries(ctx, filepath.Join(root, "ruaccent")); err != nil {
+			return err
+		}
+		r.frontend = v
 	}
 	ort.SetSharedLibraryPath(models.RuntimePath(ctx, root))
 	if err = ort.InitializeEnvironment(); err != nil {

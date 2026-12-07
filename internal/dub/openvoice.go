@@ -105,7 +105,7 @@ func (r *recorder) embedding(ctx context.Context, spec []float32) ([]float32, er
 		// Это лимит сессии на момент загрузки моделей. Перед повтором
 		// освобождаем старые арены и снова проверяем общий резерв GPU.
 		need := r.encoderLimit + (short.requested - short.available)
-		encoderOnly := r.converter == nil && r.vosk == nil
+		encoderOnly := r.converter == nil
 		activity.Printf(ctx, "OpenVoice: пересоздаю сессии GPU для этой реплики. Кодировщику нужно ещё %s.\n", readableSize(short.requested-short.available))
 		r.close()
 		r.startErr = r.start(ctx, encoderOnly, need)

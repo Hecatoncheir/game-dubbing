@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 	"unicode"
 
 	"game-dubbing/internal/activity"
@@ -46,7 +48,22 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	if _, err := gpuBudget(ctx, 1024*mib, "Whisper"); err != nil {
 		return "", err
 	}
-	out, err := exec.CommandContext(ctx, a.binary, args...).CombinedOutput()
+	info, err := os.Stat(input)
+	if err != nil {
+		return "", err
+	}
+	// После ffmpeg это моно PCM16, 32 000 байт на секунду записи.
+	limit := 3*time.Minute + time.Duration(info.Size()/32000)*5*time.Second
+	var out []byte
+	err = models.RunInference(ctx, "Whisper", limit, func(call context.Context) error {
+		var runErr error
+		cmd := exec.CommandContext(call, a.binary, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = 2 * time.Second
+		out, runErr = cmd.CombinedOutput()
+		return runErr
+	})
 	if err != nil {
 		if stopped := activity.CommandError(ctx, err); errors.Is(stopped, context.Canceled) || errors.Is(stopped, context.DeadlineExceeded) {
 			return "", context.Cause(ctx)

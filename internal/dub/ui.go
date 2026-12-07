@@ -36,27 +36,36 @@ func scanLibrary(ctx context.Context) tea.Msg {
 	if err != nil && !os.IsNotExist(err) {
 		l.err = err
 	}
-	for _, d := range entries {
-		if !d.IsDir() {
-			continue
-		}
+	entries = slices.DeleteFunc(entries, func(d os.DirEntry) bool { return !d.IsDir() })
+	// По одному этапу на профиль и один на окружение. Внутри идут замеры по репликам и файлам.
+	total := float64(len(entries) + 1)
+	for i, d := range entries {
+		profileCtx := activity.CheckRange(ctx, d.Name(), float64(i)/total, float64(i+1)/total)
+		activity.CheckPoint(profileCtx, "Чтение spec.yaml", 0)
 		g := gameEntry{root: filepath.Join("Games", d.Name()), name: d.Name()}
 		g.profile, g.err = readProfile(g.root, "status")
 		if g.err == nil {
-			if err := g.profile.inspect(ctx); err != nil {
+			if err := g.profile.inspect(activity.CheckRange(profileCtx, "Проверка реплик", 0.05, 0.8)); err != nil {
 				return library{err: err}
 			}
 			g.name = g.profile.Game
-			g.err = g.profile.indexCorpora(ctx)
+			g.err = g.profile.indexCorpora(activity.CheckRange(profileCtx, "Образцы голосов и LoRA", 0.8, 1))
 		}
 		l.games = append(l.games, g)
 		if ctx.Err() != nil {
 			return library{err: ctx.Err()}
 		}
 	}
-	l.env, err = environmentStatus(ctx)
-	if err == nil {
-		err = checkReadingNeeds(ctx, l.games, l.env)
+	envCtx := activity.CheckRange(ctx, "Окружение", float64(len(entries))/total, 1)
+	l.env, err = environmentStatus(envCtx)
+	activity.CheckPoint(envCtx, "Завершение проверки", 0.99)
+	if err == nil && len(l.env.missing(chat)) > 0 {
+		for _, g := range l.games {
+			if g.profile != nil {
+				g.profile.needsReading = g.profile.hasUnreadableLine(ctx)
+			}
+		}
+		err = ctx.Err()
 	}
 	for _, g := range l.games {
 		if g.profile != nil && g.profile.Subtitles != nil {
@@ -159,6 +168,7 @@ type dashboard struct {
 	game, stage, scroll int
 	width, height       int
 	loading             bool
+	startup             scanProgress
 	notice              string
 	failed              bool
 	recheckNeeds        needs
@@ -214,7 +224,22 @@ func (m *dashboard) Init() tea.Cmd { return tea.Batch(m.scan(), m.measureResourc
 func (m *dashboard) scan() tea.Cmd {
 	m.loading = true
 	ctx := m.selection()
-	return func() tea.Msg { return scanLibrary(ctx) }
+	m.startup = scanProgress{started: time.Now(), scanUpdate: scanUpdate{detail: "Поиск игр"}}
+	send := m.send
+	return func() tea.Msg {
+		if send != nil {
+			var last time.Time
+			var previous string
+			ctx = activity.ObserveChecks(ctx, func(label string, fraction float64) {
+				now := time.Now()
+				if label != previous || now.Sub(last) >= 100*time.Millisecond {
+					send(scanUpdate{label, fraction, now})
+					last, previous = now, label
+				}
+			})
+		}
+		return scanLibrary(ctx)
+	}
 }
 
 type jobResult struct {
@@ -394,7 +419,7 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 	}
 	if m.startupPrompt {
 		m.startupPrompt = false
-		scope := speech
+		scope := fitAudio | speech
 		for _, g := range m.games {
 			if g.profile != nil && g.err == nil {
 				scope |= needed(g.profile, "build")
@@ -445,6 +470,10 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.err != nil {
 				m.problem(msg.err)
 			}
+		}
+	case scanUpdate:
+		if m.loading {
+			m.startup.scanUpdate = msg
 		}
 	case library:
 		return m, m.afterScan(msg)

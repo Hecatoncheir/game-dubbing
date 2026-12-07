@@ -238,7 +238,7 @@ func (j *liveJob) tick() tea.Cmd {
 func (m *dashboard) startLive(label, stage string, games []gameEntry, work func(context.Context) error) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.selection())
 	stop := make(chan struct{})
-	ctx = context.WithValue(ctx, stopAfterUnitKey{}, (<-chan struct{})(stop))
+	ctx = activity.WithGracefulStop(ctx, stop)
 	progress := m.resume
 	if progress == nil {
 		progress = newRunProgress(label, stage, games)

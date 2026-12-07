@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"game-dubbing/internal/activity"
 )
 
 const cosyURL = "https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512/resolve/29e01c4e8d000f4bcd70751be16fa94bf3d85a18/"
@@ -83,8 +85,26 @@ func CosyStatus(ctx context.Context) (runtime, weights bool) {
 	for _, src := range cosySources {
 		runtime = runtime && isFile(filepath.Join(c.root, src.dir, src.entry))
 	}
-	for _, a := range cosyWeights {
-		if ctx.Err() != nil || !modelWeightReady(filepath.Join(c.root, "weights", a.name), a.hash) {
+	dir := filepath.Join(c.root, "weights")
+	// Время проверки весов определяется объёмом чтения: конфигурация и веса LLM сильно отличаются размером.
+	var total, done int64
+	var sizes []int64
+	if activity.CheckReporter(ctx) != nil {
+		sizes = make([]int64, len(cosyWeights))
+		for i, a := range cosyWeights {
+			if info, err := os.Stat(filepath.Join(dir, a.name)); err == nil {
+				sizes[i] = info.Size()
+				total += sizes[i]
+			}
+		}
+	}
+	for i, a := range cosyWeights {
+		fileCtx := ctx
+		if total > 0 {
+			fileCtx = activity.CheckRange(ctx, a.name, float64(done)/float64(total), float64(done+sizes[i])/float64(total))
+			done += sizes[i]
+		}
+		if ctx.Err() != nil || !modelWeightReady(fileCtx, filepath.Join(dir, a.name), a.hash) {
 			return runtime, false
 		}
 	}
@@ -152,7 +172,7 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !modelWeightReady(filepath.Join(dir, a.name), a.hash) {
+		if !modelWeightReady(ctx, filepath.Join(dir, a.name), a.hash) {
 			if err := prepare(ctx, dir, bundle{cosyURL + a.name, []artifact{{a.name, "", a.hash}}}); err != nil {
 				return nil, err
 			}

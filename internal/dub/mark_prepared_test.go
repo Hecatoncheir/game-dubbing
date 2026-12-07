@@ -70,3 +70,21 @@ func TestAccentPairPreservesTargetInLongContext(t *testing.T) {
 		t.Fatal(len(ids), ids[480:])
 	}
 }
+
+func TestLegacyStressSignaturePreservesReadyTake(t *testing.T) {
+	p, item, _ := reviewFixture(t)
+	l := item.line
+	old := p.Progress.Lines[l.ID]
+	old.AccentText = signature(legacyAccentVersion, "Текущий.")
+	current := p.inspectLine(l, old)
+	if current.State != "ready" || current.Input != old.Input || current.Audio != old.Audio || current.AccentText != accentSignature("Текущий.") {
+		t.Fatal(current)
+	}
+	if err := atomicWrite(p.file(p.Paths.DubText, l.ID+".txt"), []byte("Тек+ущий.")); err != nil {
+		t.Fatal(err)
+	}
+	edited := p.inspectLine(l, old)
+	if edited.State != "pending_dub" || edited.AccentText != "" {
+		t.Fatal(edited)
+	}
+}

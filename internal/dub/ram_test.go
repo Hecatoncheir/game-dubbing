@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"game-dubbing/internal/activity"
 )
 
 const enoughRAM = "MemTotal: 33554432 kB\nMemAvailable: 8388608 kB\n"
@@ -59,6 +61,63 @@ func TestRAMStopsActiveWorkAndPreservesSaveError(t *testing.T) {
 		return errors.Join(ctx.Err(), saveErr)
 	})
 	if !errors.Is(err, errRAM) || !errors.Is(err, saveErr) || !strings.Contains(err.Error(), "2,5 ГиБ") {
+		t.Fatal(err)
+	}
+}
+
+func TestRAMRecoveryRestartsOnlyAfterCleanupAndStableMemory(t *testing.T) {
+	t.Setenv(ramReserveEnv, "4096")
+	var low atomic.Bool
+	read := func() string {
+		if low.Load() {
+			return lowRAM
+		}
+		return enoughRAM
+	}
+	attempts, saved := 0, 0
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := resumeOnRAM(ctx, read, time.Millisecond, func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			saved = 1
+			low.Store(true)
+			<-ctx.Done()
+			defer low.Store(false) // Выход из модели освободил её память.
+			return ctx.Err()
+		}
+		if saved != 1 || attempts != 2 || ctx.Value(ramRecoveryKey{}) != true {
+			t.Fatal("потерян результат или режим восстановления", saved, attempts)
+		}
+		saved++
+		return nil
+	})
+	if err != nil || saved != 2 || attempts != 2 {
+		t.Fatal(saved, attempts, err)
+	}
+}
+
+func TestRAMRecoveryPreservesQuitAndIndependentErrors(t *testing.T) {
+	t.Setenv(ramReserveEnv, "4096")
+	diskErr := errors.New("ошибка записи WAV")
+	if onlyRAMInterruption(errors.Join(errLowRAM, diskErr)) || onlyRAMInterruption(errChatHeadroom) ||
+		!onlyRAMInterruption(errors.Join(errLowRAM, context.Canceled)) {
+		t.Fatal("повтор мог скрыть независимую ошибку")
+	}
+	stop := make(chan struct{})
+	ctx := activity.WithGracefulStop(context.Background(), stop)
+	err := resumeOnRAM(ctx, func() string {
+		select {
+		case <-stop:
+		default:
+			close(stop)
+		}
+		return lowRAM
+	}, time.Millisecond, func(context.Context) error {
+		t.Fatal("запущена работа после Q")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

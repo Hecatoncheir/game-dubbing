@@ -89,11 +89,13 @@ func TestNaturalFitKeepsQuietVoicesAndOnlyTrimsEdges(t *testing.T) {
 	}
 }
 
-func TestFullBuildStartsWithReadableSubtitleEvenIfVoskTooSlow(t *testing.T) {
-	fieldReplies(t, "line")
-	take, err := adaptSubtitle(context.Background(), "(Вздыхает.) Я могу продолжить.", forSynthesis, 1, func(s string) (timedPhrase, error) { return timedPhrase{text: s, seconds: 2}, nil })
-	if err != nil || take.text != "Я могу продолжить." {
-		t.Fatal(take, err)
+func TestSubtitleWordsForFirstTake(t *testing.T) {
+	got, err := subtitleWords("(Вздыхает.) Я могу продолжить.")
+	if err != nil || got != "Я могу продолжить." {
+		t.Fatal(got, err)
+	}
+	if _, err := subtitleWords("(Шаги.)"); err == nil {
+		t.Fatal("у ремарки нет произносимого текста")
 	}
 }
 
@@ -196,5 +198,18 @@ func TestRenderTimedTakeCompletesWithoutOllama(t *testing.T) {
 				t.Fatal(track.frames(), o.timing, requests, speed)
 			}
 		})
+	}
+}
+
+func TestShortTakeRetriesCorrectedPunctuation(t *testing.T) {
+	fieldReplies(t, "line", "{\"line\":\"Иду.`\"}", `{"line":"Иду!"}`, `{"verdict":"да"}`)
+	result, err := selectShortTake(context.Background(), "On my way.", "Уже направляюсь.", "Уже направляюсь.", false, &timingOverflow{2, 1}, func(text string) (string, error) {
+		if text != "Иду!" {
+			t.Fatalf("неожиданная формулировка для синтеза: %q", text)
+		}
+		return text, nil
+	})
+	if err != nil || result.revised != "Иду!" {
+		t.Fatal(result, err)
 	}
 }

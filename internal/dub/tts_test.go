@@ -115,7 +115,7 @@ func TestSileroStressAndVoicePreparation(t *testing.T) {
 	if err := p.prepareTakeAdapters(ctx); err != nil || len(p.corpora) != 0 || p.needsAdapters("lora") {
 		t.Fatal("Silero начал подготовку LoRA", err)
 	}
-	r := recorder{mode: conversionOnly}
+	r := recorder{}
 	graphs := r.graphs("cache", false)
 	if len(graphs) != 3 || graphs[0].session != &r.encoder || graphs[1].session != &r.watermark || graphs[2].session != &r.converter {
 		t.Fatal("графы для переноса тембра", graphs)

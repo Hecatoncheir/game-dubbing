@@ -7,22 +7,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-func loadSpeechText(ctx context.Context, root string) (*voskText, error) {
-	v, err := loadVoskText(filepath.Join(root, voskModelDir))
-	if err != nil {
-		return nil, err
-	}
-	return v, v.loadAccentDictionaries(ctx, filepath.Join(root, "ruaccent"))
+type accentLexicon struct {
+	accents  map[string]uint8
+	variants map[string][]string
 }
 
-func (v *voskText) loadAccentDictionaries(ctx context.Context, dir string) error {
+func (v *accentLexicon) loadAccentDictionaries(ctx context.Context, dir string) error {
+	v.variants = make(map[string][]string)
 	v.accents = make(map[string]uint8)
 	err := readAccentFile(ctx, filepath.Join(dir, "accents.json.gz"), func(word, form string) {
-		if i, ok := accentPosition(word, form); ok && markedStress(word, v.dictionary[word].phones) != form {
+		if i, ok := accentPosition(word, form); ok {
 			v.accents[word] = i
 		}
 	})
@@ -34,11 +33,8 @@ func (v *voskText) loadAccentDictionaries(ctx context.Context, dir string) error
 			if _, ok := accentPosition(word, form); !ok {
 				continue
 			}
-			if v.variants[word] == nil {
-				v.variants[word] = make(map[string]pronunciation)
-			}
-			if _, exists := v.variants[word][form]; !exists {
-				v.variants[word][form] = pronunciation{}
+			if !slices.Contains(v.variants[word], form) {
+				v.variants[word] = append(v.variants[word], form)
 			}
 		}
 	})
@@ -52,7 +48,7 @@ func accentPosition(word, form string) (uint8, bool) {
 		return 0, false
 	}
 	first, n := utf8.DecodeRuneInString(after)
-	if vowels[first] == "" {
+	if !strings.ContainsRune(russianVowels, first) {
 		return 0, false
 	}
 	return uint8(i), strings.ContainsAny(before, russianVowels) || strings.ContainsAny(after[n:], russianVowels)

@@ -73,3 +73,40 @@ func TestCosyThreadOverride(t *testing.T) {
 		t.Fatal("принято нулевое число потоков")
 	}
 }
+
+func TestCosyWatchdogRestartsHungWorkerIncludingStartup(t *testing.T) {
+	for _, startup := range []bool{false, true} {
+		dir := t.TempDir()
+		c := &CosyRuntime{root: dir, env: dir}
+		py := filepath.Join(dir, "bin", "python")
+		if err := os.Mkdir(filepath.Dir(py), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ready := "echo '{\"ready\":true}'\n"
+		hang := "if [ ! -f \"$0.once\" ]; then touch \"$0.once\"; sleep 60; fi\n"
+		script := ready + "read -r request\n" + hang + ready
+		if startup {
+			script = hang + ready + "read -r request\n" + ready
+		}
+		if err := os.WriteFile(py, []byte("#!/bin/sh\n"+script+"while read -r request; do "+ready+"done\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithDevice(context.Background(), CPU)
+		var attempts int
+		err := RunInference(ctx, "CosyVoice", 250*time.Millisecond, func(call context.Context) error {
+			attempts++
+			return c.exchange(ctx, call, 0, cosyRequest{Text: "Иду."})
+		})
+		if err != nil || attempts != 2 || !c.Loaded() {
+			c.Close()
+			t.Fatal(startup, attempts, err)
+		}
+		worker := c.runner
+		err = c.request(ctx, 0, cosyRequest{Text: "Уже здесь."})
+		if err != nil || worker != c.runner {
+			c.Close()
+			t.Fatal("ограничение прошлого вызова остановило следующий", err)
+		}
+		c.Close()
+	}
+}

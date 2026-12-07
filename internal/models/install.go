@@ -17,7 +17,7 @@ import (
 // не перечитываем несколько гигабайт, если проверенный файл остался прежним.
 var checkedWeights sync.Map
 
-func modelWeightReady(path, checksum string) bool {
+func modelWeightReady(ctx context.Context, path, checksum string) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
@@ -29,7 +29,7 @@ func modelWeightReady(path, checksum string) bool {
 			return true
 		}
 	}
-	if digest(path) != checksum {
+	if checkDigest(ctx, path) != checksum {
 		return false
 	}
 	checkedWeights.Store(key, info)

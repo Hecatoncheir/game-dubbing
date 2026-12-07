@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,7 +17,6 @@ import (
 type timedPhrase struct {
 	text    string
 	seconds float64
-	voice   []float32
 }
 
 const timingTolerance = 0.10
@@ -27,7 +27,6 @@ const (
 	adaptWording subtitleMode = iota
 	preferOfficial
 	keepExact
-	forSynthesis
 )
 
 func (t timedPhrase) timingHint(target float64) string {
@@ -61,6 +60,7 @@ func (p *profile) adaptationKey(line lineSpec, subtitle, originalHash string) st
 }
 
 func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder, willRender bool) (lineState, error) {
+	ctx = withChatVoices(ctx, p, r)
 	subtitle, err := readTextFile(p.file(p.Paths.TranslateText, line.ID+".txt"))
 	if err != nil {
 		return lineState{}, err
@@ -69,61 +69,102 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder, wil
 		return lineState{}, errors.New("нет русского субтитра для адаптации")
 	}
 	wav := p.file(p.Paths.Original, line.ID+".wav")
-	ref, err := probe(ctx, wav)
-	if err != nil {
-		return lineState{}, err
-	}
 	original, err := fileDigest(wav)
 	if err != nil {
 		return lineState{}, err
 	}
-	if err := r.ensureSpeech(ctx); err != nil {
-		return lineState{}, err
-	}
-	r.originalText, err = p.sourceText(line.ID)
+	ref, err := clipDuration(ctx, wav)
 	if err != nil {
 		return lineState{}, err
 	}
-	r.speaker = p.Characters[line.Character].Speaker
-	adaptation := p.adaptationKey(line, subtitle, original)
-	measure := func(text string) (timedPhrase, error) {
-		text = p.spokenText(text)
-		if voice := p.preview(line.ID, text, adaptation, r.speaker, r.originalText).load(); audibleProbe(voice) {
-			return timedPhrase{text, float64(len(voice)) / voiceRate, voice}, nil
+	var text string
+	if willRender {
+		spoken, err := subtitleWords(subtitle)
+		if err != nil {
+			return lineState{}, err
 		}
-		voice, err := r.synthesize(ctx, text)
+		text, err = r.markForTake(ctx, p.spokenText(spoken))
+		if err != nil {
+			return lineState{}, err
+		}
+		activity.Printf(ctx, "Текст для %s: «%s»\n", engineFrom(ctx), text)
+	} else {
+		text, err = p.adaptWithVoice(ctx, line, subtitle, wav, ref, r)
+		if err != nil {
+			return lineState{}, err
+		}
+	}
+	output := p.file(p.Paths.DubText, line.ID+".txt")
+	if err := atomicWrite(output, []byte(text+"\n")); err != nil {
+		return lineState{}, err
+	}
+	old := p.Progress.Lines[line.ID]
+	old.AccentText = accentSignature(text)
+	old.AdaptSource = p.adaptationKey(line, subtitle, original)
+	return p.inspectLine(line, old), nil
+}
+
+func subtitleWords(subtitle string) (string, error) {
+	text := strings.Join(strings.Fields(subtitleDirection.ReplaceAllString(subtitle, " ")), " ")
+	if !contextWords.MatchString(text) {
+		return "", errors.New("в исходном субтитре нет произносимого текста")
+	}
+	return text, nil
+}
+
+func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, wav string, duration float64, r *recorder) (string, error) {
+	english, err := p.sourceText(line.ID)
+	if err != nil {
+		return "", err
+	}
+	reference := p.file(p.Paths.Original, p.Characters[line.Character].Reference)
+	cached := make(map[string]timedPhrase)
+	measure := func(text string) (timedPhrase, error) {
+		if take, ok := cached[text]; ok {
+			return take, nil
+		}
+		spoken, err := spokenReading(ctx, p.spokenText(text))
+		if err != nil {
+			return timedPhrase{}, err
+		}
+		marked, err := r.markForTake(ctx, spoken)
+		if err != nil {
+			return timedPhrase{}, err
+		}
+		// У каждой пробы свои пути: движки записывают WAV под фиксированными именами.
+		attempt, err := os.MkdirTemp("", "game-dubbing-preview-")
+		if err != nil {
+			return timedPhrase{}, err
+		}
+		defer os.RemoveAll(attempt)
+		o := options{text: marked, reference: wav, subtitle: subtitle, tone: r}
+		path, err := p.synthesize(ctx, line.Character, reference, p.takeAdapter(line.Character), o, attempt)
+		if err != nil {
+			return timedPhrase{}, err
+		}
+		voice, err := readVoice(ctx, path)
 		if err != nil {
 			return timedPhrase{}, err
 		}
 		if !audibleProbe(voice) {
-			return timedPhrase{}, fmt.Errorf("%w: в пробе Vosk нет слышимого сигнала", errPronunciation)
+			return timedPhrase{}, fmt.Errorf("%w: в пробе %s нет слышимого сигнала", errPronunciation, engineFrom(ctx))
 		}
-		return timedPhrase{r.frontend.readingFor(text), float64(len(voice)) / voiceRate, voice}, nil
+		take := timedPhrase{text: marked, seconds: float64(len(voice)) / voiceRate}
+		cached[text] = take
+		return take, nil
 	}
 	mode := adaptWording
 	if line.Exact {
 		mode = keepExact
-	} else if willRender {
-		mode = forSynthesis
-	} else if subtitle == p.references.Russian(line.ID, r.originalText) {
+	} else if subtitle == p.references.Russian(line.ID, english) {
 		mode = preferOfficial
 	}
-	best, err := adaptSubtitle(ctx, subtitle, mode, ref.seconds(), measure)
+	best, err := adaptSubtitle(ctx, subtitle, mode, duration, measure)
 	if err != nil {
-		return lineState{}, err
+		return "", err
 	}
-	output := p.file(p.Paths.DubText, line.ID+".txt")
-	if err := atomicWrite(output, []byte(best.text+"\n")); err != nil {
-		return lineState{}, err
-	}
-	activity.Printf(ctx, "Текст для дубляжа: «%s». Vosk %.3f с, оригинал %.3f с.\n", best.text, best.seconds, ref.seconds())
-	old := p.Progress.Lines[line.ID]
-	old.AccentText = accentSignature(best.text)
-	old.AdaptSource = adaptation
-	if err := p.preview(line.ID, best.text, old.AdaptSource, r.speaker, r.originalText).save(best.voice); err != nil {
-		activity.Printf(ctx, "Пробу Vosk не удалось сохранить: %v\n", err)
-	}
-	return p.inspectLine(line, old), nil
+	activity.Printf(ctx, "Текст для дубляжа: «%s». %s %.3f с, оригинал %.3f с.\n", best.text, engineFrom(ctx), best.seconds, duration)
+	return best.text, nil
 }
 
 // Суммарно 10 мс сигнала громче −50 дБ исключают пустую пробу и одиночный щелчок.
@@ -197,29 +238,22 @@ func addsNumber(subtitle, candidate string) bool {
 }
 
 func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, target float64, measure func(string) (timedPhrase, error)) (timedPhrase, error) {
+	spokenSubtitle, err := subtitleWords(subtitle)
+	if err != nil {
+		return timedPhrase{}, err
+	}
 	if mode == keepExact {
-		return measure(subtitle)
+		return measure(spokenSubtitle)
 	}
 	var best timedPhrase
 	seen := map[string]bool{}
-	// Ремарку нельзя выбирать в качестве дубля даже при совпадении длительности.
-	hasDirections := strings.ContainsAny(subtitle, "()[]{}")
-	spokenSubtitle := subtitle
-	if hasDirections {
-		spokenSubtitle = strings.Join(strings.Fields(subtitleDirection.ReplaceAllString(subtitle, " ")), " ")
-	}
-	if spokenSubtitle == "" {
-		return best, errors.New("в исходном субтитре есть только ремарка, без произносимого текста")
-	}
-	if !hasDirections || mode == forSynthesis {
+	hasDirections := spokenSubtitle != strings.Join(strings.Fields(subtitle), " ")
+	if !hasDirections {
 		take, err := measure(spokenSubtitle)
 		if err != nil && !errors.Is(err, errPronunciation) {
 			return best, err
 		}
 		if err == nil {
-			if mode == forSynthesis {
-				return take, nil
-			}
 			if mode == preferOfficial && take.seconds > 0 && take.seconds <= target {
 				activity.Printf(ctx, "Официальный субтитр помещается: %.3f из %.3f с. Сохраняю формулировку.\n", take.seconds, target)
 				return take, nil
@@ -270,7 +304,7 @@ func adaptSubtitle(ctx context.Context, subtitle string, mode subtitleMode, targ
 		case problem == "":
 			take, err := measure(text)
 			if errors.Is(err, errPronunciation) {
-				feedback = "\nVosk не смог прочитать предложенный вариант. Запиши произношение русскими словами."
+				feedback = "\nСинтезатор не смог прочитать предложенный вариант. Запиши произношение русскими словами."
 				continue
 			}
 			if err != nil {

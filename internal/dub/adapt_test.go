@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestTimingNumberIsRejectedBeforeSpeech(t *testing.T) {
 	fieldReplies(t, "line", `{"line":"Звучит отлично. 1.301 с."}`, `{"line":"Звучит отлично."}`)
 	measure := func(s string) (timedPhrase, error) {
 		if s != "Звучит отлично." {
-			t.Fatalf("служебное число передано в Vosk: %q", s)
+			t.Fatalf("служебное число передано на пробный синтез: %q", s)
 		}
 		return timedPhrase{text: s, seconds: 1.67}, nil
 	}
@@ -126,9 +127,9 @@ func TestOfficialSubtitleFitsWithoutRewriting(t *testing.T) {
 		calls := 0
 		got, err := adaptSubtitle(context.Background(), subtitle, preferOfficial, 2, func(text string) (timedPhrase, error) {
 			calls++
-			return timedPhrase{text, seconds, []float32{0.5}}, nil
+			return timedPhrase{text, seconds}, nil
 		})
-		if err != nil || calls != 1 || got.text != subtitle || len(got.voice) != 1 {
+		if err != nil || calls != 1 || got.text != subtitle {
 			t.Fatal(got, err, calls)
 		}
 	}
@@ -148,7 +149,7 @@ func TestOfficialSubtitleTooLongStillAdapts(t *testing.T) {
 	}
 }
 
-func TestVoskProbeRequiresAudibleSignal(t *testing.T) {
+func TestVoiceProbeRequiresAudibleSignal(t *testing.T) {
 	voice := make([]float32, voiceRate)
 	voice[0] = 1
 	if audibleProbe(voice) {
@@ -166,7 +167,7 @@ func TestAdaptationStripsModelMarkupBeforeTiming(t *testing.T) {
 	fieldReplies(t, "line", "{\"line\":\"Вижу `Сайлент Хилл`!\"}", `{"verdict":"да"}`)
 	got, err := adaptSubtitle(context.Background(), "(Тихо.) Вижу Silent Hill!", preferOfficial, 1, func(s string) (timedPhrase, error) {
 		if s != "Вижу Сайлент Хилл!" {
-			t.Fatalf("служебное оформление попало в Vosk: %q", s)
+			t.Fatalf("служебное оформление попало на пробный синтез: %q", s)
 		}
 		return timedPhrase{text: s, seconds: 1}, nil
 	})
@@ -195,11 +196,11 @@ func TestInvalidAdaptationUsesSourceBeforeSynthesis(t *testing.T) {
 			fieldReplies(t, "line", string(reply))
 			got, err := adaptSubtitle(context.Background(), tc.source, preferOfficial, 1, func(text string) (timedPhrase, error) {
 				if text != tc.source {
-					t.Fatalf("повреждённая фраза попала в Vosk: %q", text)
+					t.Fatalf("повреждённая фраза попала на пробный синтез: %q", text)
 				}
-				return timedPhrase{text: text, seconds: 2, voice: []float32{0.25}}, nil
+				return timedPhrase{text: text, seconds: 2}, nil
 			})
-			if err != nil || got.text != tc.source || got.seconds != 2 || len(got.voice) != 1 {
+			if err != nil || got.text != tc.source || got.seconds != 2 {
 				t.Fatal(got, err)
 			}
 		})
@@ -235,5 +236,29 @@ func TestOrdinarySpeechPunctuationAllowed(t *testing.T) {
 		if problem := adaptationProblem("Он что-то сказал.", text); problem != "" {
 			t.Errorf("%q: %s", text, problem)
 		}
+	}
+}
+
+func TestBuildPreparesSubtitleWithoutSynthesizingPreview(t *testing.T) {
+	for _, engine := range []ttsEngine{cosyVoice, qwenTTS} {
+		t.Run(engine.String(), func(t *testing.T) {
+			p, item, _ := reviewFixture(t)
+			line := item.line
+			p.Pronunciations = map[string]string{"Fuego": "Фуэго"}
+			if err := atomicWrite(p.file(p.Paths.TranslateText, line.ID+".txt"), []byte("(тихо) Fuego, воды!")); err != nil {
+				t.Fatal(err)
+			}
+			prompts := fieldReplies(t, "line")
+			t.Setenv("PATH", t.TempDir())
+			r := recorder{initialized: true, frontend: &accentLexicon{accents: map[string]uint8{"воды": uint8(len("вод"))}}}
+			state, err := p.adaptLine(withEngine(context.Background(), engine), line, &r, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(p.file(p.Paths.DubText, line.ID+".txt"))
+			if err != nil || string(data) != "Фуэго, вод+ы!\n" || !state.Adapted || len(*prompts) != 0 {
+				t.Fatal(string(data), state, *prompts, err)
+			}
+		})
 	}
 }

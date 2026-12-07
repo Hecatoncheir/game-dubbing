@@ -2,46 +2,28 @@ package dub
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"game-dubbing/internal/models"
-
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-var errPronunciation = errors.New("Vosk не смог произнести текст")
-
-const voskModelDir = "vosk-model-tts-ru-0.9-multi"
-
-type speechMode uint8
-
-const (
-	fullSpeech speechMode = iota
-	timingOnly
-	conversionOnly
-)
-
 type recorder struct {
-	accent                                    *ruAccent
-	encoderLimit                              uint64
-	sessionRSSMiB                             uint64
-	originalText                              string
-	reference                                 string
-	speaker                                   int
-	initialized                               bool
-	mode                                      speechMode
-	startErr                                  error
-	releaseCUDNN                              func()
-	frontend                                  *voskText
-	target                                    []float32
-	bert, vosk, encoder, converter, watermark *ort.DynamicAdvancedSession
+	accent                        *ruAccent
+	encoderLimit                  uint64
+	sessionRSSMiB                 uint64
+	reference                     string
+	initialized                   bool
+	startErr                      error
+	releaseCUDNN                  func()
+	frontend                      *accentLexicon
+	target                        []float32
+	encoder, converter, watermark *ort.DynamicAdvancedSession
 }
 
 // Для каждого графа задаём минимум под веса и долю остатка под промежуточные тензоры.
@@ -54,19 +36,9 @@ type speechGraph struct {
 }
 
 func (r *recorder) graphs(root string, encoderOnly bool) []speechGraph {
-	vdir := filepath.Join(root, voskModelDir)
 	odir := filepath.Join(root, "openvoice-v2")
-	var graphs []speechGraph
-	if r.mode != timingOnly {
-		graphs = append(graphs, speechGraph{&r.encoder, filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, "tone_embedding", 16 * mib, 1})
-	}
-	if !encoderOnly && r.mode != conversionOnly {
-		graphs = append(graphs,
-			speechGraph{&r.bert, filepath.Join(vdir, "bert", "model.onnx"), []string{"input_ids", "attention_mask", "token_type_ids"}, "logits", 640 * mib, 2},
-			speechGraph{&r.vosk, filepath.Join(vdir, "model.onnx"), []string{"input", "input_lengths", "scales", "sid", "bert"}, "wav", 200 * mib, 4},
-		)
-	}
-	if !encoderOnly && r.mode != timingOnly {
+	graphs := []speechGraph{{&r.encoder, filepath.Join(odir, "tone_ref_encoder.onnx"), []string{"spec"}, "tone_embedding", 16 * mib, 1}}
+	if !encoderOnly {
 		graphs = append(graphs,
 			speechGraph{&r.watermark, filepath.Join(odir, "wavmark_embed.onnx"), []string{"audio", "bits"}, "audio_marked", 48 * mib, 2},
 			speechGraph{&r.converter, filepath.Join(odir, "tone_converter.onnx"), nil, "", 160 * mib, 5},
@@ -76,27 +48,21 @@ func (r *recorder) graphs(root string, encoderOnly bool) []speechGraph {
 }
 
 func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum uint64) error {
+	if err := waitForSpeechRAM(ctx, 1536*mib); err != nil {
+		return err
+	}
 	activity.Action(ctx, "Загрузка моделей речи")
 	var root string
 	var err error
-	switch r.mode {
-	case conversionOnly:
+	if encoderOnly {
+		root, err = models.VoiceEncoder(ctx)
+	} else {
 		root, err = models.OpenVoice(ctx)
-	case timingOnly:
-		root, err = models.Vosk(ctx)
-	default:
-		root, err = models.Speech(ctx, encoderOnly)
 	}
 	if err != nil {
 		return err
 	}
 	graphs := r.graphs(root, encoderOnly)
-	if !encoderOnly && r.mode != conversionOnly && r.frontend == nil {
-		r.frontend, err = loadSpeechText(ctx, root)
-		if err != nil {
-			return err
-		}
-	}
 	gpu := models.DeviceFrom(ctx) == models.GPU
 	var extra, weights uint64
 	if gpu {
@@ -155,14 +121,12 @@ func (r *recorder) start(ctx context.Context, encoderOnly bool, encoderMinimum u
 			return fmt.Errorf("загрузка %s: %w", g.path, speechMemoryError(ctx, err))
 		}
 	}
-	if gpu {
-		r.sessionRSSMiB = processRSSMiB()
-	}
+	r.sessionRSSMiB = processRSSMiB()
 	return nil
 }
 
 // Длинная серия реплик разной формы накапливает рабочие буферы нативных моделей.
-// Между репликами сессии можно закрыть без потери словаря, тембра и готовой пробы Vosk.
+// Между репликами сессии можно закрыть с сохранением словаря и отпечатка голоса.
 func (r *recorder) releaseGrowingSessions(ctx context.Context) {
 	if !r.initialized || r.sessionRSSMiB == 0 {
 		return
@@ -172,7 +136,7 @@ func (r *recorder) releaseGrowingSessions(ctx context.Context) {
 		return
 	}
 	activity.Printf(ctx, "Освобождаю рабочие буферы моделей · ОЗУ процесса %d МиБ\n", rss)
-	trimNativeMemory()
+	returnIdleRAM()
 	if processRSSMiB() >= r.sessionRSSMiB+512 {
 		r.close()
 	}
@@ -248,11 +212,12 @@ func speechMemoryError(ctx context.Context, err error) error {
 }
 
 func (r *recorder) close() {
+	nativeLoaded := r.initialized || r.releaseCUDNN != nil
 	if r.accent != nil {
 		r.accent.session.Destroy()
 		r.accent = nil
 	}
-	for _, session := range []*ort.DynamicAdvancedSession{r.watermark, r.converter, r.encoder, r.vosk, r.bert} {
+	for _, session := range []*ort.DynamicAdvancedSession{r.watermark, r.converter, r.encoder} {
 		if session != nil {
 			session.Destroy()
 		}
@@ -263,70 +228,13 @@ func (r *recorder) close() {
 	if r.releaseCUDNN != nil {
 		r.releaseCUDNN()
 		r.releaseCUDNN = nil
+	}
+	if nativeLoaded {
 		trimNativeMemory()
 	}
 	r.sessionRSSMiB = 0
-	r.watermark, r.converter, r.encoder, r.vosk, r.bert = nil, nil, nil, nil, nil
+	r.watermark, r.converter, r.encoder = nil, nil, nil
 	r.initialized = false
-}
-
-func (r *recorder) synthesize(ctx context.Context, text string) ([]float32, error) {
-	activity.Action(ctx, "Vosk синтезирует речь")
-	seq, err := r.frontend.encodeForSpeech(ctx, text)
-	if err != nil {
-		return nil, err
-	}
-	spoken := r.frontend.readingFor(text)
-	if err := r.ensureSpeech(ctx); err != nil {
-		return nil, err
-	}
-	accented, err := r.frontend.markStress(ctx, spoken, r.chooseStress)
-	if err != nil {
-		return nil, err
-	}
-	if accented != spoken {
-		if r.frontend.readings == nil {
-			r.frontend.readings = map[string]string{}
-		}
-		r.frontend.readings[text] = accented
-		seq, err = r.frontend.encode(accented)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if _, err := speechBudget(ctx, 128*mib, 0, "Синтез Vosk"); err != nil {
-		return nil, err
-	}
-	n := int64(len(seq.tokens))
-	mask := make([]int64, n)
-	for i := range mask {
-		mask[i] = 1
-	}
-	hidden, err := infer(ctx, r.bert, tensor(seq.tokens, 1, n), tensor(mask, 1, n), tensor(make([]int64, n), 1, n))
-	if err != nil {
-		return nil, fmt.Errorf("контекст Vosk: %w", err)
-	}
-	if len(hidden) != len(seq.tokens)*768 {
-		return nil, errors.New("неверная размерность выхода BERT")
-	}
-	m := len(seq.anchors)
-	emb := make([]float32, 768*m)
-	for i, anchor := range seq.anchors {
-		for j := 0; j < 768; j++ {
-			emb[j*m+i] = hidden[anchor*768+j]
-		}
-	}
-	count := int64(m)
-	wave, err := infer(ctx, r.vosk, tensor(seq.features, 1, 5, count), tensor([]int64{count}, 1),
-		tensor([]float32{0.8, 1, 0.25}, 3), tensor([]int64{int64(r.speaker)}, 1), tensor(emb, 1, 768, count))
-	if err != nil {
-		return nil, fmt.Errorf("синтез Vosk: %w", err)
-	}
-	// Исходный Vosk передаёт OpenVoice 16-битный PCM.
-	for i, x := range wave {
-		wave[i] = float32(int16(math.Trunc(32767*max(-1, min(1, float64(x)))))) / 32768
-	}
-	return wave, nil
 }
 
 func (r *recorder) ensureSpeech(ctx context.Context) error {
@@ -334,22 +242,6 @@ func (r *recorder) ensureSpeech(ctx context.Context) error {
 		r.startErr = r.start(ctx, false, 0)
 	}
 	return r.startErr
-}
-
-func (r *recorder) record(ctx context.Context, text, path string, voice []float32) error {
-	if err := r.ensureSpeech(ctx); err != nil {
-		return err
-	}
-	if voice == nil {
-		var err error
-		voice, err = r.synthesize(ctx, text)
-		if err != nil {
-			return err
-		}
-	} else {
-		activity.Printf(ctx, "Использую сохранённую пробу Vosk\n")
-	}
-	return r.transfer(ctx, path, voice)
 }
 
 func (r *recorder) transfer(ctx context.Context, path string, voice []float32) error {

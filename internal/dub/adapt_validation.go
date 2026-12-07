@@ -10,7 +10,7 @@ import (
 var subtitleDirection = regexp.MustCompile(`\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}`)
 var punctuationRun = regexp.MustCompile(`[.,!?:;…]+`)
 
-// Проверяем оформление предложения до пробы Vosk. Законные сочетания
+// Проверяем оформление предложения перед пробным синтезом. Законные сочетания
 // вроде «?!», многоточия и вложенные кавычки встречаются в игровых текстах.
 func brokenPunctuation(s string) bool {
 	var closing []rune

@@ -55,7 +55,7 @@ func (m *dashboard) selection() context.Context {
 }
 
 func cosyPrompt(text string) string {
-	// Сохраняем пунктуацию и ё. Служебные пометки Vosk и Qwen нужны только этим движкам.
+	// Сохраняем пунктуацию и ё. Служебные пометки ударений убираем перед синтезом CosyVoice.
 	text = acuteVowel.ReplaceAllString(text, "+$1")
 	return qwenWord.ReplaceAllStringFunc(text, func(word string) string {
 		before, after, ok := strings.Cut(withCapitalStress(word), "+")
@@ -78,17 +78,18 @@ func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir
 		}
 		o.subtitle = subtitle
 	}
-	adapter := ""
-	if engineFrom(ctx) != sileroTTS {
-		state, ok := p.adapters[l.Character]
-		if !ok {
-			return "", fmt.Errorf("не проверен адаптер %s для %s", l.Character, engineFrom(ctx))
-		}
-		if state.AdapterSHA != "" {
-			adapter = p.adapterFile(l.Character, state.Input)
-		}
+	if _, ok := p.adapters[l.Character]; !ok && engineFrom(ctx) != sileroTTS {
+		return "", fmt.Errorf("не проверен адаптер %s для %s", l.Character, engineFrom(ctx))
 	}
-	return p.synthesize(ctx, l.Character, reference, adapter, o, dir)
+	return p.synthesize(ctx, l.Character, reference, p.takeAdapter(l.Character), o, dir)
+}
+
+func (p *profile) takeAdapter(name string) string {
+	s := p.adapters[name]
+	if s.AdapterSHA != "" {
+		return p.adapterFile(name, s.Input)
+	}
+	return ""
 }
 
 func (p *profile) synthesize(ctx context.Context, character, reference, adapter string, o options, dir string) (string, error) {
@@ -109,16 +110,25 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 }
 
 func (p *profile) closeCosy() {
+	p.releaseCosy()
+	p.cosyCPUOnly = false
+}
+
+func (p *profile) releaseCosy() {
 	p.cosy.Close()
 	p.cosy = nil
 	if p.cosyGuard != nil {
 		p.cosyGuard.close()
 		p.cosyGuard = nil
 	}
-	p.cosyCPUOnly = false
 }
 
 func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter string) error {
+	if recovering, _ := ctx.Value(ramRecoveryKey{}).(bool); recovering && !p.cosy.Loaded() {
+		if voices, ok := ctx.Value(chatVoicesKey{}).(chatVoices); ok && voices.speech != nil {
+			voices.speech.close()
+		}
+	}
 	return p.onCosyDevice(ctx, func(ctx context.Context) error {
 		return p.recordCosy(ctx, reference, text, out, adapter)
 	})
@@ -128,6 +138,8 @@ func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter 
 	minimum := uint64(4096 * mib)
 	if p.cosy.Loaded() {
 		minimum = 512 * mib
+	} else if err := waitForSpeechRAM(ctx, 7*1024*mib); err != nil {
+		return err
 	}
 	g, _ := ctx.Value(vramKey{}).(*vramGuard)
 	if g != nil {
@@ -177,7 +189,7 @@ func (p *profile) onCosyDevice(ctx context.Context, run func(context.Context) er
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	if !errors.Is(err, models.ErrDeviceUnavailable) && !errors.Is(err, models.ErrCosyVRAM) {
+	if !errors.Is(err, models.ErrDeviceUnavailable) && !errors.Is(err, models.ErrCosyVRAM) && !models.InterruptedInference(err) {
 		return err
 	}
 	p.closeCosy()
@@ -269,7 +281,7 @@ func (p *profile) synthesizeSilero(ctx context.Context, character, reference str
 	}
 	r := o.tone
 	if r == nil {
-		r = &recorder{mode: conversionOnly}
+		r = &recorder{}
 		defer r.close()
 	}
 	r.target = p.voices[character].vector

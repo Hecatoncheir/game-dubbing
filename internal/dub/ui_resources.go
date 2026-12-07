@@ -79,7 +79,7 @@ func reserveLabel(memory capacity) string {
 
 func (m *dashboard) resourceFooter() []string {
 	r := m.resources
-	if r == nil || m.showResources {
+	if r == nil || m.showResources || (m.loading && m.height < 12) {
 		return nil
 	}
 	width := m.bodyWidth()

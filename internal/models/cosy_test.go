@@ -49,7 +49,7 @@ func TestCosyDetectsReplacedOrMissingWeights(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := digest(path)
-	if !modelWeightReady(path, hash) || !modelWeightReady(path, hash) {
+	if !modelWeightReady(context.Background(), path, hash) || !modelWeightReady(context.Background(), path, hash) {
 		t.Fatal("не удалось подтвердить веса")
 	}
 	if err := os.WriteFile(path+".tmp", []byte("error"), 0600); err != nil {
@@ -58,13 +58,13 @@ func TestCosyDetectsReplacedOrMissingWeights(t *testing.T) {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		t.Fatal(err)
 	}
-	if modelWeightReady(path, hash) {
+	if modelWeightReady(context.Background(), path, hash) {
 		t.Fatal("повреждённые веса отмечены как готовые")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if modelWeightReady(path, hash) {
+	if modelWeightReady(context.Background(), path, hash) {
 		t.Fatal("пропавшие веса отмечены как готовые")
 	}
 }

@@ -198,8 +198,8 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		delete(p.Progress.Transcripts, l.ID)
 	}
 	s, prepared := p.inspectPrepared(l, s, english, text, original)
-	if s.Adapted && old.AccentText != "" && old.AccentText == accentSignature(prepared) {
-		s.AccentText = old.AccentText
+	if s.Adapted && old.AccentText != "" && (old.AccentText == accentSignature(prepared) || old.AccentText == signature(legacyAccentVersion, prepared)) {
+		s.AccentText = accentSignature(prepared)
 	}
 	if old.UseOriginal {
 		if old.Audio == original {
@@ -284,11 +284,15 @@ func (p *profile) inspect(ctx context.Context) error {
 	p.inspectVoices()
 	p.originalHashes = map[string]string{}
 	lines := make(map[string]lineState, len(p.Lines))
-	for _, l := range p.Lines {
+	report := activity.CheckReporter(ctx)
+	for i, l := range p.Lines {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		lines[l.ID] = p.inspectLine(l, p.Progress.Lines[l.ID])
+		if report != nil {
+			report("", float64(i+1)/float64(len(p.Lines)))
+		}
 	}
 	p.Progress.Lines = lines
 	p.summarize()
@@ -350,6 +354,7 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 }
 
 func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output string, o options) (string, float64, error) {
+	ctx = withChatVoices(ctx, p, o.tone)
 	defer beginLineMemory(ctx, l.ID)()
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return "", 0, err
@@ -372,9 +377,9 @@ func (p *profile) recordTake(ctx context.Context, l lineSpec, text, output strin
 	}
 	speed := 1.0
 	o.maxSpeed = &speed
-	// Для готового звука повторный проход через Vosk и OpenVoice не требуется.
+	// Ручную пробу подгоняем к оригиналу с заданной формулировкой.
 	if o.timing == nil {
-		err = render(ctx, o, &recorder{})
+		err = render(ctx, o)
 		return o.text, speed, err
 	}
 	o.output = filepath.Join(dir, "finished.wav")
@@ -546,6 +551,12 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 	if stage == "stress" {
 		return p.markPrepared(ctx)
 	}
+	if stage == "adapt" && p.Progress.Adapted < len(p.Lines) {
+		// Для замеров используем готовый адаптер или образец без дополнительного обучения.
+		if err := p.indexCorpora(ctx); err != nil {
+			return err
+		}
+	}
 	if p.needsAdapters(stage) {
 		if err := p.prepareTakeAdapters(ctx); err != nil || stage == "lora" {
 			return err
@@ -576,18 +587,9 @@ type lineStep struct {
 }
 
 func (p *profile) processSpeech(ctx context.Context, stage string) error {
-	r := recorder{mode: timingOnly}
-	if engineFrom(ctx) == sileroTTS && stage != "adapt" {
-		r.mode = conversionOnly
-	}
+	var r recorder
 	defer r.close()
 	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
-		if r.mode == conversionOnly {
-			// Понадобился Vosk для замера длительности. Далее обе модели используют общую среду ONNX.
-			r.close()
-			r.mode = fullSpeech
-		}
-		r.releaseGrowingSessions(ctx)
 		return p.adaptLine(ctx, l, &r, stage != "adapt")
 	}}
 	record := lineStep{audioStage, func(l lineSpec) (lineState, error) {
@@ -675,7 +677,7 @@ func (p *profile) processLines(ctx context.Context, steps ...lineStep) error {
 			activity.Step(ctx, step.stage, p.lineCount(step.stage), p.lineTotal(step.stage), "")
 			if workErr != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", l.ID, workErr))
-				if errors.Is(workErr, models.ErrDeviceUnavailable) {
+				if errors.Is(workErr, models.ErrDeviceUnavailable) || errors.Is(workErr, errRAM) {
 					return errors.Join(failures...)
 				}
 				break
@@ -695,7 +697,7 @@ func (p *profile) runLineStep(ctx context.Context, step lineStep, l lineSpec, in
 	}
 	if err != nil {
 		state = p.inspectLine(l, p.Progress.Lines[l.ID])
-		if !activity.Canceled(err) && !errors.Is(err, errVRAM) && ctx.Err() == nil {
+		if !activity.Canceled(err) && !errors.Is(err, errVRAM) && !errors.Is(err, errRAM) && ctx.Err() == nil {
 			state.State, state.Problem = "blocked", err.Error()
 			activity.Action(ctx, l.ID+" · "+err.Error())
 		}

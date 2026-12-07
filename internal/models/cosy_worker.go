@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"game-dubbing/internal/activity"
 )
@@ -24,6 +25,7 @@ var ErrCosyVRAM = errors.New("недостаточно видеопамяти д
 type cosyWorker struct {
 	cmd        *exec.Cmd
 	input      io.WriteCloser
+	output     io.ReadCloser
 	replies    *json.Decoder
 	trackedPID *atomic.Int64
 }
@@ -92,6 +94,7 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 	cmd.Stderr = activity.Stderr(ctx)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -111,8 +114,8 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 	if tracked != nil {
 		tracked.Store(int64(cmd.Process.Pid))
 	}
-	c.runner = &cosyWorker{cmd: cmd, input: input, replies: json.NewDecoder(output), trackedPID: tracked}
-	return c.runner.reply()
+	c.runner = &cosyWorker{cmd: cmd, input: input, output: output, replies: json.NewDecoder(output), trackedPID: tracked}
+	return nil
 }
 
 func (w *cosyWorker) reply() error {
@@ -135,30 +138,43 @@ func (w *cosyWorker) reply() error {
 	return nil
 }
 
-func (c *CosyRuntime) request(ctx context.Context, budget uint64, req cosyRequest) (err error) {
+func (c *CosyRuntime) request(ctx context.Context, budget uint64, req cosyRequest) error {
+	return RunInference(ctx, "CosyVoice", speechTimeout(req.Text), func(call context.Context) error {
+		return c.exchange(ctx, call, budget, req)
+	})
+}
+
+func (c *CosyRuntime) exchange(parent, call context.Context, budget uint64, req cosyRequest) (err error) {
 	defer func() {
 		if err != nil {
 			c.Close()
-			if ctx.Err() != nil {
-				err = context.Cause(ctx)
-			}
 		}
 	}()
-	if !c.Loaded() {
-		if err := c.startWorker(ctx, budget); err != nil {
+	fresh := !c.Loaded()
+	if fresh {
+		if err := c.startWorker(parent, budget); err != nil {
 			return err
 		}
 	}
 	w := c.runner
 	// У последующих реплик может быть собственная отмена.
 	stopped := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = w.cmd.Cancel(); close(stopped) })
+	stop := context.AfterFunc(call, func() {
+		_ = w.cmd.Cancel()
+		_ = w.output.Close()
+		close(stopped)
+	})
 	defer func() {
 		if !stop() {
 			<-stopped
-			err = context.Cause(ctx)
+			err = context.Cause(call)
 		}
 	}()
+	if fresh {
+		if err := w.reply(); err != nil {
+			return err
+		}
+	}
 	if err := json.NewEncoder(w.input).Encode(req); err != nil {
 		return err
 	}

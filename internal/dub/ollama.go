@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -18,11 +20,13 @@ import (
 
 // У закреплённой GigaChat 26 блоков deepseek2 и выходной слой.
 const gigaChatGPULayers = 27
+const chatKeepAlive = 5 * time.Second
 
 const model = "hf.co/ai-sage/GigaChat3.1-10B-A1.8B-GGUF:Q4_K_M"
 
 var ollama = &http.Client{Timeout: 3 * time.Minute}
 var missingModel = errors.New("модель отсутствует в Ollama")
+var errOllamaBusy = errors.New("Ollama временно недоступна")
 
 func ollamaRequest(ctx context.Context, client *http.Client, route string, payload, result any) error {
 	method := http.MethodGet
@@ -55,6 +59,10 @@ func ollamaRequest(ctx context.Context, client *http.Client, route string, paylo
 				return fmt.Errorf("%w: Ollama вернула %s: %s", errVRAM, resp.Status, body)
 			}
 		}
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return fmt.Errorf("%w: %s: %s", errOllamaBusy, resp.Status, body)
+		}
 		return fmt.Errorf("Ollama вернула %s: %s", resp.Status, body)
 	}
 	return json.NewDecoder(resp.Body).Decode(result)
@@ -64,6 +72,9 @@ func postChat(ctx context.Context, payload map[string]any, expected models.Devic
 	var result struct{ Message struct{ Content string } }
 	send := func() error {
 		if err := admitChat(ctx); err != nil {
+			return err
+		}
+		if err := prepareChatRAM(ctx); err != nil {
 			return err
 		}
 		return ollamaRequest(ctx, ollama, "chat", payload, &result)
@@ -83,7 +94,10 @@ func postChat(ctx context.Context, payload map[string]any, expected models.Devic
 		return "", err
 	}
 	if g, ok := ctx.Value(vramKey{}).(*vramGuard); ok {
-		g.chatUntil = time.Now().Add(7 * time.Second)
+		g.chatUntil = time.Now().Add(chatKeepAlive + 2*time.Second)
+	}
+	if g, ok := ctx.Value(chatRAMKey{}).(*chatRAM); ok && models.DeviceFrom(ctx) == models.CPU {
+		g.cpuExpires = time.Now().Add(chatKeepAlive)
 	}
 	return result.Message.Content, nil
 }
@@ -182,7 +196,7 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 	}
 	format := map[string]any{"type": "object", "properties": map[string]any{field: prop}, "required": []string{field}, "additionalProperties": false}
 	payload := map[string]any{
-		"model": model, "stream": false, "format": format, "keep_alive": "5s",
+		"model": model, "stream": false, "format": format, "keep_alive": chatKeepAlive.String(),
 		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},
 	}
 	preferred := models.DeviceFrom(ctx)
@@ -204,8 +218,40 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 		text, err = postChat(ctx, payload, expected)
 		return err
 	}
-	err := onChatDevice(ctx, send)
+	err := retryOllama(ctx, func() error { return onChatDevice(ctx, send) })
 	return text, err
+}
+
+func retryOllama(ctx context.Context, send func() error) error {
+	delay := time.Second
+	for attempt := 1; ; attempt++ {
+		err := send()
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		var netErr net.Error
+		transient := errors.Is(err, errOllamaBusy) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+			errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &netErr) && netErr.Timeout())
+		if !transient {
+			return err
+		}
+		optional, _ := ctx.Value(optionalChatKey{}).(bool)
+		if !optional && errors.Is(err, syscall.ECONNREFUSED) {
+			activity.Printf(ctx, "Ожидаю запуска Ollama · повтор через %s\n", delay)
+		} else if attempt >= 3 {
+			return err
+		} else {
+			activity.Printf(ctx, "Повтор запроса к Ollama · %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-activity.StopRequested(ctx):
+			return context.Canceled
+		case <-time.After(delay):
+		}
+		delay = min(30*time.Second, delay*2)
+	}
 }
 
 // Контроль видеопамяти ограничен одним запросом: его отмена не прерывает
@@ -213,6 +259,14 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 func onChatDevice(ctx context.Context, send func(context.Context) error) error {
 	if models.DeviceFrom(ctx) != models.Hybrid {
 		return send(ctx)
+	}
+	if recovering, _ := ctx.Value(ramRecoveryKey{}).(bool); recovering {
+		return send(models.WithDevice(ctx, models.CPU))
+	}
+	// После выгрузки CosyVoice на GPU снова появляется место. Для следующего
+	// запроса той же серии используем уже загруженную копию GigaChat на CPU.
+	if g, ok := ctx.Value(chatRAMKey{}).(*chatRAM); ok && time.Until(g.cpuExpires) > time.Second {
+		return send(models.WithDevice(ctx, models.CPU))
 	}
 	err := withVRAM(models.WithDevice(ctx, models.GPU), send)
 	if ctx.Err() != nil {

@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,6 +92,36 @@ func qwenPrompt(text string) string {
 	})
 }
 
+// WordPiece сохраняет регистр; продолжения слова в словаре ruBERT начинаются с ##.
+func wordPieces(vocab map[string]int64, word string) []int64 {
+	if id, ok := vocab[word]; ok {
+		return []int64{id}
+	}
+	letters := []rune(word)
+	if len(letters) > 100 {
+		return []int64{vocab["[UNK]"]}
+	}
+	var ids []int64
+	for start := 0; start < len(letters); {
+		end := len(letters)
+		for ; end > start; end-- {
+			key := string(letters[start:end])
+			if start > 0 {
+				key = "##" + key
+			}
+			if id, ok := vocab[key]; ok {
+				ids = append(ids, id)
+				break
+			}
+		}
+		if end == start {
+			return []int64{vocab["[UNK]"]}
+		}
+		start = end
+	}
+	return ids
+}
+
 func (a *ruAccent) tokenize(s string) []int64 {
 	var ids []int64
 	for _, part := range accentTokens.FindAllString(s, -1) {
@@ -118,7 +146,7 @@ func (a *ruAccent) pair(left, word, right, hypothesis []int64) []int64 {
 	return append(ids, a.vocab["[SEP]"])
 }
 
-func (r *recorder) chooseStress(ctx context.Context, before, word, after string, variants map[string]pronunciation) (string, error) {
+func (r *recorder) chooseStress(ctx context.Context, before, word, after string, choices []string) (string, error) {
 	var err error
 	if r.accent == nil {
 		r.accent, err = openRUAccent()
@@ -128,7 +156,6 @@ func (r *recorder) chooseStress(ctx context.Context, before, word, after string,
 	}
 	a := r.accent
 	left, right, target := a.tokenize(withoutStress(before)), a.tokenize(withoutStress(after)), a.tokenize(word)
-	choices := slices.Sorted(maps.Keys(variants))
 	pairs := make([][]int64, len(choices))
 	width := 0
 	for i, s := range choices {
@@ -158,7 +185,7 @@ func (r *recorder) chooseStress(ctx context.Context, before, word, after string,
 	high := math.Inf(-1)
 	for i, c := range choices {
 		score := float64(logits[2*i+1] - logits[2*i])
-		if score > high || score == high && variants[c].prob > variants[best].prob {
+		if score > high {
 			best, high = c, score
 		}
 	}

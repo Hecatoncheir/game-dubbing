@@ -45,6 +45,10 @@ func shorteningChatError(ctx context.Context, err error) (string, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		return "", cause
 	}
+	if errors.Is(err, errChatHeadroom) {
+		activity.Printf(ctx, "Подбор короткой формулировки: %v\n", err)
+		return "недостаточно ОЗУ для GigaChat, сохранена исходная формулировка", nil
+	}
 	if errors.Is(err, errRAM) || errors.Is(err, errVRAM) {
 		return "", err
 	}
@@ -78,6 +82,7 @@ func checkShortMeaning(ctx context.Context, source, original, wording, candidate
 }
 
 func selectShortTake(ctx context.Context, english, subtitle, prepared string, exact bool, overflow *timingOverflow, try func(string) (string, error)) (takeTiming, error) {
+	ctx = context.WithValue(ctx, optionalChatKey{}, true)
 	shortest := overflow.needed
 	fallback := func(reason string) takeTiming {
 		return takeTiming{review: fmt.Sprintf("доступно %.3f с, кратчайший проверенный дубль %.3f с · %s", overflow.budget, shortest, reason)}
@@ -116,7 +121,6 @@ func selectShortTake(ctx context.Context, english, subtitle, prepared string, ex
 			activity.Printf(ctx, "Отклонено «%s»: повтор формулировки\n", candidate)
 			continue
 		}
-		seen[k] = true
 		problem, err := checkShortMeaning(ctx, source, english, wording, candidate)
 		if err != nil {
 			reason, err := shorteningChatError(ctx, err)
@@ -127,6 +131,8 @@ func selectShortTake(ctx context.Context, english, subtitle, prepared string, ex
 			attempts = append(attempts, "Причина: "+problem)
 			continue
 		}
+		// Отклонённая пунктуация не должна мешать замеру исправленной фразы.
+		seen[k] = true
 		marked, err := try(candidate)
 		if err == nil {
 			return takeTiming{revised: marked}, nil
@@ -149,7 +155,7 @@ func selectShortTake(ctx context.Context, english, subtitle, prepared string, ex
 
 func (p *profile) renderTimedTake(ctx context.Context, l lineSpec, prepared string, o options, dir string) error {
 	o.naturalOnly = true
-	err := render(ctx, o, &recorder{})
+	err := render(ctx, o)
 	var over *timingOverflow
 	if !errors.As(err, &over) {
 		return err
@@ -159,16 +165,13 @@ func (p *profile) renderTimedTake(ctx context.Context, l lineSpec, prepared stri
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	accent := o.tone
+	if accent == nil {
+		accent = &recorder{}
+		defer accent.close()
+	}
 	try := func(candidate string) (string, error) {
-		if o.tone != nil {
-			o.tone.close()
-		}
-		var accent recorder
-		if err := accent.ensureAccents(ctx); err != nil {
-			return "", err
-		}
-		marked, err := accent.frontend.markStress(ctx, p.spokenText(candidate), accent.chooseStress)
-		accent.close()
+		marked, err := accent.markForTake(ctx, p.spokenText(candidate))
 		if err != nil {
 			return "", err
 		}
@@ -185,7 +188,7 @@ func (p *profile) renderTimedTake(ctx context.Context, l lineSpec, prepared stri
 		if err != nil {
 			return "", err
 		}
-		return marked, render(ctx, take, &recorder{})
+		return marked, render(ctx, take)
 	}
 	decision, err := selectShortTake(ctx, o.english, subtitle, prepared, l.Exact, over, try)
 	if err != nil {
@@ -198,5 +201,5 @@ func (p *profile) renderTimedTake(ctx context.Context, l lineSpec, prepared stri
 	}
 	o.naturalOnly = false
 	activity.Printf(ctx, "Подгонка темпа первого дубля · %s\n", decision.review)
-	return render(ctx, o, &recorder{})
+	return render(ctx, o)
 }

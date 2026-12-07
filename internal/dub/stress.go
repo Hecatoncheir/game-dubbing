@@ -4,66 +4,14 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-// Возвращает написание с + перед ударной гласной для словарной транскрипции.
-// Варианты с неполным соответствием слогов или несколькими ударениями не угадываем.
-func markedStress(word, phones string) string {
-	syllables, stress := 0, 0
-	for _, ph := range strings.Fields(phones) {
-		if strings.HasSuffix(ph, "0") || strings.HasSuffix(ph, "1") {
-			syllables++
-			if strings.HasSuffix(ph, "1") {
-				if stress != 0 {
-					return ""
-				}
-				stress = syllables
-			}
-		}
-	}
-	count, position := 0, -1
-	for pos, r := range word {
-		if vowels[r] != "" {
-			count++
-			if count == stress {
-				position = pos
-			}
-		}
-	}
-	if position < 0 || count != syllables || count < 2 {
-		return ""
-	}
-	return word[:position] + "+" + word[position:]
-}
+var textUnits = regexp.MustCompile(`\.\.\.|[\p{L}\p{M}\p{N}+]+(?:-[\p{L}\p{M}\p{N}+]+)*|\s+|.`)
 
-func (v *voskText) addPronunciation(word string, next pronunciation) {
-	old, exists := v.dictionary[word]
-	if !exists || next.prob > old.prob {
-		v.dictionary[word] = next
-	}
-	if !exists || old.phones == next.phones {
-		return
-	}
-	a, b := markedStress(word, old.phones), markedStress(word, next.phones)
-	if a == "" || b == "" {
-		return
-	}
-	options := v.variants[word]
-	if options == nil {
-		if a == b {
-			return
-		}
-		options = map[string]pronunciation{a: old}
-		v.variants[word] = options
-	}
-	if current, ok := options[b]; !ok || next.prob > current.prob {
-		options[b] = next
-	}
-}
-
-type stressResolver func(context.Context, string, string, string, map[string]pronunciation) (string, error)
+type stressResolver func(context.Context, string, string, string, []string) (string, error)
 
 // Внутренняя прописная гласная задаёт ударение вручную. Начальная
 // прописная буква и аббревиатуры сохраняют своё обычное значение.
@@ -78,7 +26,7 @@ func withCapitalStress(word string) string {
 }
 
 // Границы предложения выбираются по исходному тексту, до вставки плюсов.
-func (v *voskText) markStress(ctx context.Context, text string, resolve stressResolver) (string, error) {
+func (v *accentLexicon) markStress(ctx context.Context, text string, resolve stressResolver) (string, error) {
 	text = acuteVowel.ReplaceAllString(text, "+$1")
 	var out strings.Builder
 	end := 0
@@ -105,14 +53,12 @@ func (v *voskText) markStress(ctx context.Context, text string, resolve stressRe
 			if err != nil {
 				return "", err
 			}
-			if _, ok := variants[choice]; !ok {
+			if !slices.Contains(variants, choice) {
 				return "", fmt.Errorf("RUAccent: неизвестное чтение %q для %q", choice, word)
 			}
 			marked = choice
 		} else if i, ok := v.accents[word]; ok {
 			marked = word[:i] + "+" + word[i:]
-		} else {
-			marked = markedStress(word, v.dictionary[word].phones)
 		}
 		if marked == "" {
 			continue

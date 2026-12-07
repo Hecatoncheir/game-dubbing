@@ -124,11 +124,11 @@ func TestReserveOnEveryCard(t *testing.T) {
 	}
 }
 
-func TestVoskFitsWithDefaultReserve(t *testing.T) {
+func TestSpeechFitsWithDefaultReserve(t *testing.T) {
 	fakeNVIDIA(t, 1602)
 	t.Setenv(reserveEnv, "")
 	err := withVRAM(gpuTestContext(), func(ctx context.Context) error {
-		budget, err := speechBudget(ctx, 128*mib, 0, "Синтез Vosk")
+		budget, err := speechBudget(ctx, 128*mib, 0, "Синтез речи")
 		if budget != 578*mib {
 			t.Fatalf("доступно %d МиБ, ожидалось 578", budget/mib)
 		}
@@ -145,7 +145,7 @@ func TestResumeAfterVRAMShortfall(t *testing.T) {
 	err := resumeOnVRAM(gpuTestContext(), func() int { return done }, func(ctx context.Context) error {
 		calls++
 		if calls > 1 {
-			if _, err := gpuBudget(ctx, 128*mib, "Синтез Vosk"); err != nil {
+			if _, err := gpuBudget(ctx, 128*mib, "Синтез речи"); err != nil {
 				return err
 			}
 			done++
@@ -155,7 +155,7 @@ func TestResumeAfterVRAMShortfall(t *testing.T) {
 		}
 		set(1602)
 		defer set(4096) // Память возвращается после закрытия моделей.
-		_, err := gpuBudget(ctx, 128*mib, "Синтез Vosk")
+		_, err := gpuBudget(ctx, 128*mib, "Синтез речи")
 		return fmt.Errorf("реплика %d: %w", done, err)
 	})
 	if err != nil || done != 2 || calls != 3 {
@@ -170,7 +170,7 @@ func TestResumeAfterVRAMInterrupt(t *testing.T) {
 	calls := 0
 	err := resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
 		calls++
-		if _, err := gpuBudget(ctx, 128*mib, "Синтез Vosk"); err != nil {
+		if _, err := gpuBudget(ctx, 128*mib, "Синтез речи"); err != nil {
 			return err
 		}
 		if calls == 1 {
@@ -192,7 +192,7 @@ func TestVRAMRecoveryLimits(t *testing.T) {
 		calls++
 		set(1602)
 		defer set(4096)
-		_, err := gpuBudget(ctx, 128*mib, "Синтез Vosk")
+		_, err := gpuBudget(ctx, 128*mib, "Синтез речи")
 		return err
 	})
 	if !errors.Is(err, errVRAM) || calls != 2 {
@@ -219,7 +219,7 @@ func TestCancelWhileWaitingForVRAM(t *testing.T) {
 	calls := 0
 	err := resumeOnVRAM(ctx, func() int { return 0 }, func(ctx context.Context) error {
 		calls++
-		_, err := gpuBudget(ctx, 128*mib, "Синтез Vosk")
+		_, err := gpuBudget(ctx, 128*mib, "Синтез речи")
 		return err
 	})
 	if !errors.Is(err, context.Canceled) || calls != 1 {

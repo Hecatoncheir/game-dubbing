@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"game-dubbing/internal/models"
 	ort "github.com/yalue/onnxruntime_go"
@@ -20,6 +21,16 @@ func tensor[T ort.TensorData](data []T, dims ...int64) tensorInput {
 
 // Все используемые графы возвращают один запрошенный тензор float32.
 func infer(ctx context.Context, session *ort.DynamicAdvancedSession, args ...tensorInput) ([]float32, error) {
+	var result []float32
+	err := models.RunInference(ctx, "ONNX Runtime", 5*time.Minute, func(call context.Context) error {
+		var err error
+		result, err = runGraph(call, session, args)
+		return err
+	})
+	return result, err
+}
+
+func runGraph(ctx context.Context, session *ort.DynamicAdvancedSession, args []tensorInput) ([]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

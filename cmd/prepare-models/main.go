@@ -9,7 +9,11 @@ import (
 )
 
 func main() {
-	root, err := models.Speech(context.Background(), false)
+	ctx := context.Background()
+	root, err := models.OpenVoice(ctx)
+	if err == nil {
+		_, err = models.Accent(ctx)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

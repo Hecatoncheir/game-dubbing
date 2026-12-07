@@ -118,6 +118,7 @@ func runModelCommand(ctx context.Context, output io.Writer, env []string, name s
 	cmd.Stderr = cmd.Stdout
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
@@ -174,7 +175,9 @@ func (q *QwenRuntime) Synthesize(ctx context.Context, ref, text, adapter, out st
 	if prev := os.Getenv("LD_LIBRARY_PATH"); prev != "" {
 		libs += ":" + prev
 	}
-	return modelCommand(ctx, []string{"LD_LIBRARY_PATH=" + libs}, q.binary, args...)
+	return RunInference(ctx, "Qwen3-TTS", speechTimeout(text), func(call context.Context) error {
+		return modelCommand(call, []string{"LD_LIBRARY_PATH=" + libs}, q.binary, args...)
+	})
 }
 
 func TrainingGPU(ctx context.Context) bool {

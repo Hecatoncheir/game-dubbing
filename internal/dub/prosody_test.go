@@ -22,31 +22,12 @@ func TestQwenTextPreservesStress(t *testing.T) {
 }
 
 func TestManualWaterStress(t *testing.T) {
-	v := testReadingFrontend()
-	v.dictionary = map[string]pronunciation{}
-	v.variants = map[string]map[string]pronunciation{}
-	v.addPronunciation("воды", pronunciation{1, "v o1 d y0"})
-	v.addPronunciation("воды", pronunciation{0.9, "v o0 d y1"})
-	for _, ph := range strings.Fields("v o1 o0 d y0 y1") {
-		v.ids[ph] = int64(len(v.ids) + 1)
-	}
+	v := &accentLexicon{variants: map[string][]string{"воды": {"в+оды", "вод+ы"}}}
 	for _, txt := range []string{"Просили меньше вод+ы!", "Просили меньше водЫ!"} {
 		got, err := v.markStress(context.Background(), txt, nil)
 		if err != nil || got != txt || qwenPrompt(got) != "Просили меньше водЫ!" {
 			t.Fatalf("подготовка %q: %q, %v", txt, got, err)
 		}
-	}
-	encode := func(text string) voskSequence {
-		t.Helper()
-		seq, err := v.encode(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seq
-	}
-	got, want, other := encode("водЫ"), encode("вод+ы"), encode("в+оды")
-	if !slices.Equal(got.features, want.features) || slices.Equal(got.features, other.features) {
-		t.Fatal("Vosk должен читать ручное ударение на последнем слоге")
 	}
 	for _, token := range []string{"Окна", "ВОДЫ", "АУ", "КамАЗ", "OpenAI"} {
 		if withCapitalStress(token) != token {
@@ -99,11 +80,11 @@ func TestRUAccentDictionaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	v := &voskText{dictionary: map[string]pronunciation{"гондон": {1, "g o1 n d o0 n"}}, variants: make(map[string]map[string]pronunciation)}
+	v := &accentLexicon{}
 	if err := v.loadAccentDictionaries(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
-	resolve := func(_ context.Context, _, word, _ string, options map[string]pronunciation) (string, error) {
+	resolve := func(_ context.Context, _, word, _ string, options []string) (string, error) {
 		if word != "замок" || len(options) != 2 {
 			t.Fatal(word, options)
 		}
@@ -117,20 +98,9 @@ func TestRUAccentDictionaries(t *testing.T) {
 }
 
 func TestStressByOccurrence(t *testing.T) {
-	v := testReadingFrontend()
-	v.dictionary = map[string]pronunciation{}
-	v.variants = map[string]map[string]pronunciation{}
-	v.addPronunciation("замок", pronunciation{1, "z a1 m o0 k"})
-	v.addPronunciation("замок", pronunciation{0.96, "z a0 m o1 k"})
-	v.addPronunciation("замок", pronunciation{0.5, "z a0 m o1 k"})
-	v.addPronunciation("мастер", pronunciation{1, "m a1 s tj e0 r"})
-	for _, ph := range strings.Fields("z a1 a0 m o1 o0 k") {
-		if _, ok := v.ids[ph]; !ok {
-			v.ids[ph] = int64(len(v.ids) + 1)
-		}
-	}
+	v := &accentLexicon{accents: map[string]uint8{"мастер": 2}, variants: map[string][]string{"замок": {"з+амок", "зам+ок"}}}
 	var contexts []string
-	resolve := func(_ context.Context, before, word, after string, _ map[string]pronunciation) (string, error) {
+	resolve := func(_ context.Context, before, word, after string, _ []string) (string, error) {
 		contexts = append(contexts, strings.TrimSpace(before+word+after))
 		if strings.Contains(before, "Дверной") {
 			return "зам+ок", nil
@@ -147,26 +117,12 @@ func TestStressByOccurrence(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatal(got, err)
 	}
-	lock, err := v.encode("зам+ок")
-	if err != nil {
-		t.Fatal(err)
-	}
-	castle, err := v.encode("з+амок")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.Equal(lock.features, castle.features) || !slices.Equal(lock.tokens, castle.tokens) {
-		t.Fatal("ударение должно менять фонемы при тех же токенах BERT")
-	}
+
 }
 
 func TestStressRejectsInvalidChoice(t *testing.T) {
-	v := testReadingFrontend()
-	v.dictionary = map[string]pronunciation{}
-	v.variants = map[string]map[string]pronunciation{}
-	v.addPronunciation("замок", pronunciation{1, "z a1 m o0 k"})
-	v.addPronunciation("замок", pronunciation{1, "z a0 m o1 k"})
-	_, err := v.markStress(context.Background(), "замок", func(context.Context, string, string, string, map[string]pronunciation) (string, error) {
+	v := &accentLexicon{variants: map[string][]string{"замок": {"з+амок", "зам+ок"}}}
+	_, err := v.markStress(context.Background(), "замок", func(context.Context, string, string, string, []string) (string, error) {
 		return "другое", nil
 	})
 	if err == nil {

@@ -170,7 +170,11 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 		}
 	}
 	grouped := map[string][]voiceClip{}
-	for _, l := range p.Lines {
+	report := activity.CheckReporter(ctx)
+	for i, l := range p.Lines {
+		if report != nil {
+			report("", float64(i)/float64(len(p.Lines)+len(p.Characters)))
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -190,7 +194,12 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 	}
 	p.corpora = map[string]voiceCorpus{}
 	p.adapters = map[string]adapterState{}
+	checked := len(p.Lines)
 	for name := range p.Characters {
+		if report != nil {
+			report("", float64(checked)/float64(len(p.Lines)+len(p.Characters)))
+		}
+		checked++
 		if len(names) > 0 && !slices.Contains(names, name) {
 			continue
 		}

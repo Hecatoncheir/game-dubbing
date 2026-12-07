@@ -48,7 +48,7 @@ func TestRenderTransfersPitchWithoutMovingSilence(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.transferPitch = true
-	if err := render(context.Background(), o, &recorder{}); err != nil {
+	if err := render(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readWave(o.output)
@@ -82,7 +82,7 @@ func TestRenderTransfersPitchWithoutMovingSilence(t *testing.T) {
 		}
 	}
 	o.transferPitch = false
-	if err := render(context.Background(), o, &recorder{}); err != nil {
+	if err := render(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	got, err = readWave(o.output)
@@ -93,7 +93,7 @@ func TestRenderTransfersPitchWithoutMovingSilence(t *testing.T) {
 		t.Fatalf("по умолчанию ожидается исходная высота голоса: %d и %d периодов", high, low)
 	}
 	o.noIntonation = true
-	if err := render(context.Background(), o, &recorder{}); err != nil {
+	if err := render(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	dry, err := readWave(o.output)

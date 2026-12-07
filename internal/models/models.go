@@ -24,24 +24,14 @@ type bundle struct {
 	files []artifact
 }
 
-const vosk = "vosk-model-tts-ru-0.9-multi/"
 const voiceURL = "https://huggingface.co/TigreGotico/voiceclonnx-openvoice-v2/resolve/18784f1ea6ad13cb527551c9eaca35ecce349fa0/"
 
-func voskFile(name, digest string) artifact { return artifact{vosk + name, vosk + name, digest} }
 func graph(url, name, digest string) bundle {
 	return bundle{url + name, []artifact{{"openvoice-v2/" + name, "", digest}}}
 }
 
 var runtimeBundle = bundle{"https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg",
 	[]artifact{{"runtime/libonnxruntime.so", "runtimes/linux-x64/native/libonnxruntime.so", "4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc"}}}
-var voskBundle = bundle{"https://huggingface.co/CurtMil/gb-vosk-tts-model/resolve/30bfb2bfaa9dec599ea97ff0c04166a595d4d7eb/vosk-model-tts-ru-0.9-multi.zip",
-	[]artifact{
-		voskFile("config.json", "e155fb266a730e1858a2420442b465acf08a3236dffad7d1a507bf155b213d50"),
-		voskFile("dictionary", "2939e72c170bb41ac8e256828cca1c5fac4db1e36717f9f53fde843b00a220ba"),
-		voskFile("model.onnx", "0fa5a36b22a8bf7fe7179a3882c6371d2c01e5317019e717516f892d329c24b9"),
-		voskFile("bert/model.onnx", "2e2f1740eaae5e29c2b4844625cbb01ff644b2b5fb0560bd34374c35d8a092c1"),
-		voskFile("bert/vocab.txt", "bbe5063cc3d7a314effd90e9c5099cf493b81f2b9552c155264e16eeab074237"),
-	}}
 var encoderBundle = graph(voiceURL, "tone_ref_encoder.onnx", "3dd4918cab90e1acf7fa5c6f7539c27710e7a3cdfba550468c5ea49399178bf7")
 var converterBundle = graph(voiceURL, "tone_converter.onnx", "7d7ee834c230037ead5cd6b64d44fcd842fbab5cd4cf6fe3ab381fad763325e9")
 var watermarkBundle = graph("https://huggingface.co/codebucketsolutions/wavmark-onnx/resolve/4eb7998f31a20707bb5b4359c88597ef19468520/", "wavmark_embed.onnx", "2e4921b83236e10215dbcf9ac0d31ee5ebb19219417d62e997ff544e3f586d96")
@@ -57,30 +47,44 @@ var accentBundles = []bundle{
 	{accentRepo + "dictionary/omographs.json.gz", []artifact{{"ruaccent/omographs.json.gz", "", "04a9e81c68d65f65ba493fe0110f99e79087548c2beeec3032e2b66e28706f36"}}},
 }
 
-// Для текстового этапа достаточно конфигурации, произношений и словаря BERT.
-var accentDictionary = func() bundle {
-	b := bundle{url: voskBundle.url}
-	for _, f := range voskBundle.files {
-		if filepath.Ext(f.path) != ".onnx" {
-			b.files = append(b.files, f)
-		}
-	}
-	return b
-}()
-
 func Accent(ctx context.Context) (string, error) {
-	return speechBundles(WithDevice(ctx, CPU), append([]bundle{runtimeBundle, accentDictionary}, accentBundles...)...)
+	return speechBundles(WithDevice(ctx, CPU), append([]bundle{runtimeBundle}, accentBundles...)...)
 }
 
-func digest(path string) string {
+func digest(path string) string { return checkDigest(context.Background(), path) }
+
+func checkDigest(ctx context.Context, path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
-		return ""
+	report := activity.CheckReporter(ctx)
+	if report == nil {
+		if _, err = io.Copy(h, f); err != nil {
+			return ""
+		}
+	} else {
+		info, err := f.Stat()
+		if err != nil {
+			return ""
+		}
+		var done int64
+		for {
+			if ctx.Err() != nil {
+				return ""
+			}
+			n, err := io.CopyN(h, f, 8<<20)
+			done += n
+			report("", min(1, float64(done)/float64(max(1, info.Size()))))
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return ""
+			}
+		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
@@ -187,21 +191,12 @@ func Root() (string, error) {
 	return root, os.MkdirAll(root, 0755)
 }
 
-func Speech(ctx context.Context, encoderOnly bool) (string, error) {
-	bundles := []bundle{runtimeFor(ctx), encoderBundle}
-	if !encoderOnly {
-		bundles = append(bundles, voskBundle, converterBundle, watermarkBundle)
-		bundles = append(bundles, accentBundles...)
-	}
-	return speechBundles(ctx, bundles...)
+func VoiceEncoder(ctx context.Context) (string, error) {
+	return speechBundles(ctx, runtimeFor(ctx), encoderBundle)
 }
 
 func OpenVoice(ctx context.Context) (string, error) {
 	return speechBundles(ctx, runtimeFor(ctx), encoderBundle, converterBundle, watermarkBundle)
-}
-
-func Vosk(ctx context.Context) (string, error) {
-	return speechBundles(ctx, append([]bundle{runtimeFor(ctx), voskBundle}, accentBundles...)...)
 }
 
 func speechBundles(ctx context.Context, bundles ...bundle) (string, error) {

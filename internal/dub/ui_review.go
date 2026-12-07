@@ -259,7 +259,7 @@ func (m *dashboard) startPreview(item reviewItem, text string, whisper bool) tea
 	run := func() tea.Cmd {
 		return m.startLive("Запись пробного дубля", previewStage, nil, func(ctx context.Context) error { return prepareReview(ctx, root, item, text, whisper) })
 	}
-	scope := speech | accents | m.review.p.adapterNeeds(item.line.Character)
+	scope := fitAudio | speech | accents | m.review.p.adapterNeeds(item.line.Character)
 	if missing := m.env.missing(scope); len(missing) > 0 {
 		m.offer(missing)
 		if m.page == installPage {

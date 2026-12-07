@@ -156,9 +156,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 		return err
 	}
 
-	var accent recorder
-	defer accent.close()
-	tone := recorder{mode: conversionOnly}
+	tone := recorder{}
 	defer tone.close()
 	var failures []error
 	for _, l := range pending {
@@ -166,7 +164,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 			return errors.Join(append(failures, err)...)
 		}
 		activity.Step(ctx, audioStage, done, len(lines), l.Character+" · "+l.ID)
-		s, err := p.renderFolderTake(ctx, l, &accent, &tone)
+		s, err := p.renderFolderTake(ctx, l, &tone)
 		if err = activity.CommandError(ctx, err); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", l.ID, err))
 			if ctx.Err() != nil || errors.Is(err, models.ErrDeviceUnavailable) || errors.Is(err, errRAM) {
@@ -211,7 +209,7 @@ func (p *profile) prepareFolderVoices(ctx context.Context, names []string) error
 	return nil
 }
 
-func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent, tone *recorder) (lineState, error) {
+func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, tone *recorder) (lineState, error) {
 	old := p.Progress.Lines[l.ID]
 	if err := p.checkOutputFolder(l.ID); err != nil {
 		return old, err
@@ -233,11 +231,7 @@ func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent, tone
 		return old, err
 	}
 	if old.AccentText != accentSignature(text) {
-		tone.close()
-		if err := accent.ensureAccents(ctx); err != nil {
-			return old, err
-		}
-		marked, err := accent.frontend.markStress(ctx, p.spokenText(text), accent.chooseStress)
+		marked, err := tone.markForTake(ctx, p.spokenText(text))
 		if err != nil {
 			return old, err
 		}
@@ -251,8 +245,6 @@ func (p *profile) renderFolderTake(ctx context.Context, l lineSpec, accent, tone
 	// Снимаем выбор оригинала только в состоянии, которое будет записано после успешного дубля.
 	old.UseOriginal = false
 	old.AdaptSource = p.adaptationKey(l, sub, original)
-	// Озвучка при необходимости загрузит разметчик для короткого варианта.
-	accent.close()
 	if engineFrom(ctx) == sileroTTS {
 		tone.releaseGrowingSessions(ctx)
 	}

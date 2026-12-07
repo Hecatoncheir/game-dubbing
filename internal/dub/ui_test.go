@@ -20,10 +20,10 @@ func TestRequirementsForStage(t *testing.T) {
 		want         needs
 	}{
 		{"characters", "pending_source", false, 0},
-		{"build", "pending_dub", true, speech | accents},
-		{"adapt", "pending_adaptation", true, chat | timing},
+		{"build", "pending_dub", true, speech | fitAudio | accents},
+		{"adapt", "pending_adaptation", true, chat | speech | accents},
 		{"adapt", "pending_dub", true, accents},
-		{"build", "pending_source", false, asr | chat | speech | timing},
+		{"build", "pending_source", false, asr | chat | speech | fitAudio | accents},
 		{"text", "pending_translation", false, chat},
 		{"pack", "ready", true, 0},
 		{"build", "ready", true, accents},
@@ -47,24 +47,23 @@ func TestStressForAllGames(t *testing.T) {
 	}
 }
 
-func TestReadingForVoskOnlyDuringAdaptation(t *testing.T) {
-	v := testReadingFrontend()
+func TestReadingOnlyDuringTextPreparation(t *testing.T) {
 	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{TranslateText: "texts"}, Lines: []lineSpec{{ID: "one", Exact: true}}, Progress: progress{Lines: map[string]lineState{}}}}
 	if err := atomicWrite(p.file("texts", "one.txt"), []byte("Скидка 40%.")); err != nil {
 		t.Fatal(err)
 	}
 	p.Progress.Lines["one"] = lineState{State: "pending_adaptation", Translated: true}
-	p.needsReading = p.hasUnreadableLine(context.Background(), v)
+	p.needsReading = p.hasUnreadableLine(context.Background())
 	if needed(p, "adapt")&chat == 0 || needed(p, "text")&chat != 0 {
-		t.Fatal("не учтено произношение для пробы Vosk")
+		t.Fatal("не учтено произношение для пробного синтеза")
 	}
 	p.Pronunciations = map[string]string{"40%": "сорок процентов"}
-	if p.hasUnreadableLine(context.Background(), v) {
+	if p.hasUnreadableLine(context.Background()) {
 		t.Fatal("произношение уже задано")
 	}
 	p.Pronunciations = nil
 	p.Progress.Lines["one"] = lineState{State: "pending_dub", Translated: true, Adapted: true}
-	if p.hasUnreadableLine(context.Background(), v) || needed(p, "render")&chat != 0 {
+	if p.hasUnreadableLine(context.Background()) || needed(p, "render")&chat != 0 {
 		t.Fatal("для синтеза Qwen готового текста не нужен GigaChat")
 	}
 }

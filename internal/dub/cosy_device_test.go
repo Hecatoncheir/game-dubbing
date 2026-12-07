@@ -3,6 +3,7 @@ package dub
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ func TestCosyAutoFallsBackWhenGPUUnavailable(t *testing.T) {
 		{"программный предел CUDA", models.ErrCosyVRAM, models.CosyAuto, []models.Device{models.GPU, models.CPU, models.CPU}},
 		{"резерв рабочего стола", errVRAM, models.CosyAuto, []models.Device{models.GPU, models.CPU, models.CPU}},
 		{"CUDA недоступна", models.ErrDeviceUnavailable, models.CosyAuto, []models.Device{models.GPU, models.CPU, models.CPU}},
+		{"сбой процесса на GPU", io.ErrUnexpectedEOF, models.CosyAuto, []models.Device{models.GPU, models.CPU, models.CPU}},
 		{"ошибка адаптера", errors.New("неверный файл адаптера"), models.CosyAuto, []models.Device{models.GPU}},
 		{"штатная отмена", context.Canceled, models.CosyAuto, []models.Device{models.GPU}},
 		{"строгий GPU", models.ErrCosyVRAM, models.GPU, []models.Device{models.GPU}},

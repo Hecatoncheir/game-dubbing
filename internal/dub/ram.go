@@ -18,6 +18,7 @@ import (
 const ramReserveEnv = "GAME_DUBBING_RAM_RESERVE_MIB"
 
 var errRAM = errors.New("защита оперативной памяти")
+var errLowRAM = fmt.Errorf("%w: достигнут резерв рабочего стола", errRAM)
 
 func ramReserve(total uint64) (uint64, error) {
 	raw := os.Getenv(ramReserveEnv)
@@ -56,20 +57,31 @@ func processRSSMiB() uint64 {
 	return procKiB(readValue("/proc/self/status"), "VmRSS") / 1024
 }
 
-func checkRAM(ctx context.Context, info string, record bool) error {
+func returnIdleRAM() {
+	debug.FreeOSMemory()
+	trimNativeMemory()
+}
+
+func measuredRAM(info string) (capacity, uint64, error) {
 	m := ramUsage(info)
 	if m.total == 0 {
-		return fmt.Errorf("%w: недоступен замер MemAvailable в /proc/meminfo", errRAM)
+		return m, 0, fmt.Errorf("%w: недоступен замер MemAvailable в /proc/meminfo", errRAM)
 	}
 	reserve, err := ramReserve(m.total)
+	return m, reserve, err
+}
+
+func checkRAM(ctx context.Context, info string, record bool) error {
+	m, reserve, err := measuredRAM(info)
 	if err != nil {
 		return err
 	}
 	low := m.available <= reserve
 	if (record || low) && activity.JournalPath(ctx) != "" {
-		heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
 		metrics.Read(heap)
 		activity.Log(ctx, "Замер памяти", "rss_mib", processRSSMiB(),
+			"go_committed_mib", (heap[1].Value.Uint64()-heap[2].Value.Uint64())/mib,
 			"heap_go_mib", heap[0].Value.Uint64()/mib, "ram_available_mib", m.available/mib,
 			"ram_reserve_mib", reserve/mib, "swap_free_mib", procKiB(info, "SwapFree")/1024)
 		if m, ok := ctx.Value(lineMemoryKey{}).(*lineMemory); ok {
@@ -81,14 +93,99 @@ func checkRAM(ctx context.Context, info string, record bool) error {
 		}
 	}
 	if low {
-		return fmt.Errorf("%w: доступно %s, резерв рабочего стола %s. Освободите ОЗУ и продолжите операцию", errRAM, readableSize(m.available), readableSize(reserve))
+		return fmt.Errorf("%w: доступно %s, резерв %s", errLowRAM, readableSize(m.available), readableSize(reserve))
 	}
 	return nil
 }
 
 // Контроль ОЗУ независим от опроса nvidia-smi и действует также при работе на CPU.
 func withRAM(ctx context.Context, work func(context.Context) error) error {
-	return monitorRAM(ctx, func() string { return readValue("/proc/meminfo") }, work)
+	return resumeOnRAM(ctx, func() string { return readValue("/proc/meminfo") }, time.Second, work)
+}
+
+// Сохранение WAV и прогресса должно завершиться до повтора. Ошибку записи,
+// даже объединённую с отменой по памяти, всегда возвращаем пользователю.
+func onlyRAMInterruption(err error) bool {
+	if err == errLowRAM || err == context.Canceled {
+		return true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, cause := range e.Unwrap() {
+			if !onlyRAMInterruption(cause) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyRAMInterruption(e.Unwrap())
+	}
+	return false
+}
+
+func resumeOnRAM(ctx context.Context, read func() string, poll time.Duration, work func(context.Context) error) error {
+	pause := poll
+	for {
+		if err := nextUnit(ctx); err != nil {
+			return err
+		}
+		start := time.Now()
+		err := monitorRAM(ctx, read, work)
+		if errors.Is(err, errLowRAM) {
+			returnIdleRAM()
+		}
+		if !errors.Is(err, errLowRAM) || !onlyRAMInterruption(err) || ctx.Err() != nil {
+			return err
+		}
+		if time.Since(start) > 5*time.Minute {
+			pause = poll
+		}
+		activity.Printf(ctx, "%v. Ожидаю восстановления ОЗУ для продолжения\n", err)
+		if err := waitAfterRAM(ctx, read, poll, pause); err != nil {
+			return err
+		}
+		activity.Printf(ctx, "ОЗУ доступна. Продолжаю с сохранённого места\n")
+		if ctx.Value(ramRecoveryKey{}) == nil {
+			ctx = context.WithValue(ctx, ramRecoveryKey{}, true)
+		}
+		pause = min(30*poll, 2*pause)
+	}
+}
+
+type ramRecoveryKey struct{}
+
+func waitAfterRAM(ctx context.Context, read func() string, poll, pause time.Duration) error {
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	var stable time.Time
+	nextLog := time.Now().Add(30 * time.Second)
+	for {
+		if err := nextUnit(ctx); err != nil {
+			return err
+		}
+		m, reserve, err := measuredRAM(read())
+		if err != nil {
+			return err
+		}
+		target := reserve + min(2048*mib, (m.total-reserve)/4)
+		switch {
+		case m.available < target:
+			stable = time.Time{}
+		case stable.IsZero():
+			stable = time.Now()
+		case time.Since(stable) >= pause:
+			return nil
+		}
+		if !time.Now().Before(nextLog) {
+			activity.Printf(ctx, "Ожидаю восстановления ОЗУ · доступно %s, нужно %s\n", readableSize(m.available), readableSize(target))
+			nextLog = time.Now().Add(30 * time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-tick.C:
+		}
+	}
 }
 
 func monitorRAM(ctx context.Context, read func() string, work func(context.Context) error) error {
@@ -100,6 +197,7 @@ func monitorRAM(ctx context.Context, read func() string, work func(context.Conte
 		return err
 	}
 	ctx, stop := context.WithCancelCause(ctx)
+	ctx = context.WithValue(ctx, chatRAMKey{}, &chatRAM{read: read})
 	if activity.JournalPath(ctx) != "" {
 		m := &lineMemory{}
 		ctx = models.TrackCosyPID(context.WithValue(ctx, lineMemoryKey{}, m), &m.cosyPID)
@@ -131,8 +229,6 @@ func monitorRAM(ctx context.Context, read func() string, work func(context.Conte
 	stop(nil)
 	<-done
 	if cause := context.Cause(ctx); errors.Is(cause, errRAM) {
-		debug.FreeOSMemory()
-		trimNativeMemory()
 		if err == nil || activity.Canceled(err) {
 			return cause
 		}

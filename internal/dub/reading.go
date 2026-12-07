@@ -3,6 +3,7 @@ package dub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -21,16 +22,10 @@ var readingParts = regexp.MustCompile(numberPart + "|" + wordPart + `|[^\s\p{Z}]
 var russianReading = regexp.MustCompile(`^[А-Яа-яЁё]+([ -][А-Яа-яЁё]+)*$`)
 var contextWords = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
-func (v *voskText) readingFor(text string) string {
-	if v != nil {
-		if reading, ok := v.readings[text]; ok {
-			return reading
-		}
-	}
-	return text
-}
+var errPronunciation = errors.New("не удалось подготовить произношение")
+var foreignOrNumeric = regexp.MustCompile(`[\p{Latin}\p{N}]`)
 
-func (v *voskText) unreadableParts(text string) [][]int {
+func readingSpans(text string) [][]int {
 	var parts [][]int
 	tokens := readingParts.FindAllStringIndex(text, -1)
 	for i := 0; i < len(tokens); i++ {
@@ -47,8 +42,7 @@ func (v *voskText) unreadableParts(text string) [][]int {
 				i++
 			}
 		}
-		// Внутри реплики Vosk принимает и отдельные знаки пунктуации.
-		if _, err := v.encode("а " + text[span[0]:span[1]]); err != nil {
+		if foreignOrNumeric.MatchString(text[span[0]:span[1]]) {
 			parts = append(parts, span)
 		}
 	}
@@ -68,39 +62,24 @@ func appendSpeechPart(b *strings.Builder, part string) {
 	b.WriteString(part)
 }
 
-func (v *voskText) encodeForSpeech(ctx context.Context, text string) (voskSequence, error) {
-	if reading, ok := v.readings[text]; ok {
-		return v.encode(reading)
-	}
-	seq, err := v.encode(text)
-	if err == nil {
-		return seq, nil
-	}
+func spokenReading(ctx context.Context, text string) (string, error) {
 	var result strings.Builder
 	last := 0
-	for _, span := range v.unreadableParts(text) {
+	for _, span := range readingSpans(text) {
 		start, end := span[0], span[1]
-		reading, e := v.askReading(ctx, text, start, end)
+		reading, e := askReading(ctx, text, start, end)
 		if e != nil {
-			return voskSequence{}, e
+			return "", e
 		}
 		appendSpeechPart(&result, text[last:start])
 		appendSpeechPart(&result, reading)
 		last = end
 	}
 	if last == 0 {
-		return seq, err
+		return text, nil
 	}
 	appendSpeechPart(&result, text[last:])
-	spoken := result.String()
-	seq, err = v.encode(spoken)
-	if err == nil {
-		if v.readings == nil {
-			v.readings = make(map[string]string)
-		}
-		v.readings[text] = spoken
-	}
-	return seq, err
+	return result.String(), nil
 }
 
 // Некоторые ответы повторяют целую реплику, развернув в ней выделенное число.
@@ -114,7 +93,7 @@ func echoesContext(reading, before, after string) bool {
 		(right == "" || strings.HasSuffix(spoken, " "+right))
 }
 
-func (v *voskText) askReading(ctx context.Context, text string, start, end int) (string, error) {
+func askReading(ctx context.Context, text string, start, end int) (string, error) {
 	const generalInstruction = "Ты готовишь произношение для русского синтезатора речи. В поле reading запиши только то, как вслух читается фрагмент между ⟦ и ⟧. Окружающие слова даны для выбора падежа и значения. Сохрани значение и единицы числа. Иностранные имена передай по звучанию. Используй русские буквы, пробелы и дефисы. Не переводи и не дополняй реплику."
 	part := text[start:end]
 	contextLine := text[:start] + "⟦" + part + "⟧" + text[end:]
@@ -131,7 +110,7 @@ func (v *voskText) askReading(ctx context.Context, text string, start, end int) 
 		if err != nil {
 			return "", fmt.Errorf("произношение %q через локальный GigaChat: %w", part, err)
 		}
-		if reading := v.parseReading(content, text[:start], part, text[end:]); reading != "" {
+		if reading := parseReading(content, text[:start], part, text[end:]); reading != "" {
 			activity.Printf(ctx, "Произношение «%s» → «%s»\n", part, reading)
 			return reading, nil
 		}
@@ -139,7 +118,7 @@ func (v *voskText) askReading(ctx context.Context, text string, start, end int) 
 	}
 	if name {
 		reading := transliterateName(part)
-		if _, err := v.encode(reading); err == nil {
+		if russianReading.MatchString(reading) {
 			activity.Printf(ctx, "Запасное чтение названия «%s» → «%s»\n", part, reading)
 			return reading, nil
 		}
@@ -147,7 +126,7 @@ func (v *voskText) askReading(ctx context.Context, text string, start, end int) 
 	return "", fmt.Errorf("%w: GigaChat не дал читаемого варианта для %q за 3 попытки", errPronunciation, part)
 }
 
-func (v *voskText) parseReading(content, before, part, after string) string {
+func parseReading(content, before, part, after string) string {
 	var reply struct{ Reading string }
 	if json.Unmarshal([]byte(content), &reply) != nil {
 		return ""
@@ -157,9 +136,6 @@ func (v *voskText) parseReading(content, before, part, after string) string {
 		return ""
 	}
 	if latinName.MatchString(part) && !plausibleNameReading(part, reading) {
-		return ""
-	}
-	if _, err := v.encode(reading); err != nil {
 		return ""
 	}
 	return reading

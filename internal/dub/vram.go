@@ -85,7 +85,7 @@ func resumeOnVRAM(ctx context.Context, progress func() int, work func(context.Co
 			return err
 		}
 		lastRetry = done
-		activity.Printf(ctx, "%s · не хватает %d МиБ. Ожидаю освобождения видеопамяти до 15 с\n", shortage.phase, shortage.missingMiB())
+		activity.Printf(ctx, "%s · не хватает %d МиБ. Ожидаю освобождения видеопамяти\n", shortage.phase, shortage.missingMiB())
 		if waitErr := shortage.wait(ctx); waitErr != nil {
 			return waitErr
 		}
@@ -94,21 +94,25 @@ func resumeOnVRAM(ctx context.Context, progress func() int, work func(context.Co
 }
 
 func (s *vramShortfall) wait(ctx context.Context) error {
-	g := vramGuard{read: nvidiaReadings}
-	timeout := time.NewTimer(15 * time.Second)
-	defer timeout.Stop()
+	g := vramGuard{read: nvidiaReadings, quiet: true}
 	tick := time.NewTicker(400 * time.Millisecond)
 	defer tick.Stop()
+	nextLog := time.Now().Add(30 * time.Second)
 	for {
+		if err := nextUnit(ctx); err != nil {
+			return err
+		}
 		_, err := g.budget(ctx, s.need, s.phase)
 		if recoverableShortfall(err) == nil {
 			return err
 		}
+		if !time.Now().Before(nextLog) {
+			activity.Printf(ctx, "Ожидаю видеопамять для продолжения · %v\n", err)
+			nextLog = time.Now().Add(30 * time.Second)
+		}
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
-		case <-timeout.C:
-			return fmt.Errorf("ожидание видеопамяти завершилось: %w", err)
 		case <-tick.C:
 		}
 	}
@@ -118,6 +122,7 @@ type vramKey struct{}
 
 type vramGuard struct {
 	// Эти поля использует только последовательный поток обработки реплик.
+	quiet     bool
 	evictCosy func()
 	speech    *recorder
 	chatUntil time.Time
@@ -177,7 +182,7 @@ func (g *vramGuard) budget(ctx context.Context, need uint64, phase string) (uint
 		if err != nil {
 			return 0, err
 		}
-		if need > 0 {
+		if need > 0 && !g.quiet {
 			activity.Log(ctx, "Проверка видеопамяти", "этап", phase, "карта", card.name,
 				"vram_free_mib", m.available/mib, "vram_reserve_mib", reserve/mib, "нужно_миб", need/mib)
 		}

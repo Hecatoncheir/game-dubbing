@@ -68,7 +68,7 @@ func TestInterruptedRecordingKeepsPreparedText(t *testing.T) {
 func TestGracefulExitSavesFinishedStepBeforeNext(t *testing.T) {
 	p := shutdownProfile(t)
 	stop := make(chan struct{})
-	ctx := context.WithValue(context.Background(), stopAfterUnitKey{}, (<-chan struct{})(stop))
+	ctx := activity.WithGracefulStop(context.Background(), stop)
 	adapt := lineStep{adaptStage, func(l lineSpec) (lineState, error) {
 		close(stop)
 		if ctx.Err() != nil {
@@ -104,7 +104,7 @@ func TestWhisperKilledDuringExit(t *testing.T) {
 		}
 		return path
 	}
-	put("ffmpeg", "exit 0")
+	put("ffmpeg", "for out do :; done\ntouch \"$out\"")
 	a := transcriber{binary: put("whisper", "touch \"$READY\"\nexec sleep 30")}
 	ready := filepath.Join(dir, "ready")
 	t.Setenv("READY", ready)
