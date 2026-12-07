@@ -182,7 +182,7 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 	}
 	format := map[string]any{"type": "object", "properties": map[string]any{field: prop}, "required": []string{field}, "additionalProperties": false}
 	payload := map[string]any{
-		"model": model, "stream": false, "format": format,
+		"model": model, "stream": false, "format": format, "keep_alive": "5s",
 		"messages": []map[string]string{{"role": "system", "content": instruction + " Ответь кратким JSON по схеме, без пояснений."}, {"role": "user", "content": input}},
 	}
 	preferred := models.DeviceFrom(ctx)
@@ -194,9 +194,6 @@ func requestChatField(ctx context.Context, field, instruction, input string, see
 			if preferred == models.Hybrid {
 				options["num_gpu"] = gigaChatGPULayers
 			}
-			payload["keep_alive"] = "5s"
-		} else {
-			delete(payload, "keep_alive")
 		}
 		payload["options"] = options
 		var err error

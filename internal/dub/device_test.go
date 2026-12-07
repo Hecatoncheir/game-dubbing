@@ -118,9 +118,15 @@ func TestChatUsesSelectedDevice(t *testing.T) {
 			if req.Method == http.MethodGet && req.URL.Path == "/api/ps" {
 				return loadedModelResponse(tc.vram), nil
 			}
-			var data struct{ Options map[string]any }
+			var data struct {
+				KeepAlive string `json:"keep_alive"`
+				Options   map[string]any
+			}
 			if err := json.NewDecoder(req.Body).Decode(&data); err != nil {
 				return nil, err
+			}
+			if data.KeepAlive != "5s" {
+				t.Errorf("%s: keep_alive = %q, ожидалось 5s", tc.device, data.KeepAlive)
 			}
 			if data.Options["num_gpu"] != float64(tc.layers) {
 				return nil, fmt.Errorf("слои: %v", data.Options)
@@ -181,14 +187,17 @@ func TestHybridOllamaLayerRequest(t *testing.T) {
 					}
 					return loadedModelResponse(c.placed), nil
 				}
-				// Температура дробная, поэтому читаем только число слоёв.
 				var payload struct {
-					Options struct {
+					KeepAlive string `json:"keep_alive"`
+					Options   struct {
 						Layers int `json:"num_gpu"`
 					}
 				}
 				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 					return nil, err
+				}
+				if payload.KeepAlive != "5s" {
+					t.Errorf("keep_alive = %q, ожидалось 5s", payload.KeepAlive)
 				}
 				if payload.Options.Layers != c.want {
 					t.Errorf("получили %d слоёв, хотели %d", payload.Options.Layers, c.want)
