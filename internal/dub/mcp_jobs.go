@@ -457,7 +457,7 @@ func runJob(ctx context.Context, root string, r jobRequest, take func(takeResult
 	}
 	switch r.Start.Operation {
 	case "redub_folder":
-		return renderFolder(ctx, root, r.Start.Folder)
+		return renderFolders(ctx, root, true, r.Start.Folder)
 	case "build", "pack", "subtitles":
 		return processGame(ctx, root, r.Start.Operation, "")
 	case "render_missing":

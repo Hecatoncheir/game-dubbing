@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"game-dubbing/internal/activity"
 )
@@ -38,6 +39,10 @@ func fileDigest(path string) (string, error) {
 }
 
 func atomicWrite(path string, data []byte) error {
+	return atomicWriteTime(path, data, time.Time{})
+}
+
+func atomicWriteTime(path string, data []byte, modified time.Time) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
@@ -53,6 +58,11 @@ func atomicWrite(path string, data []byte) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if !modified.IsZero() {
+		if err := os.Chtimes(f.Name(), modified, modified); err != nil {
+			return err
+		}
 	}
 	return os.Rename(f.Name(), path)
 }

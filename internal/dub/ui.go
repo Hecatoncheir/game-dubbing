@@ -368,6 +368,9 @@ func (m *dashboard) open() tea.Cmd {
 	case upgradePage:
 		return m.startUpgrade()
 	case folderPage:
+		if len(m.folder.marked) > 0 {
+			return m.startFolder()
+		}
 		return m.openFolder()
 	case envPage:
 		if missing := m.env.missing(everything); len(missing) > 0 {
@@ -682,8 +685,19 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.scroll = 0
 			}
+		case " ":
+			if m.page == folderPage && !m.loading {
+				m.toggleFolder()
+			}
+		case "u", "U", "г", "Г":
+			if m.page == folderPage && !m.loading {
+				m.folder.forceSynthesis = !m.folder.forceSynthesis
+			}
 		case "right":
-			if m.page == gamesPage || m.page == stagesPage || m.page == upgradePage || (m.page == folderPage && m.folder.index > 0) {
+			if m.page == folderPage && !m.loading && m.folder.index > 0 {
+				return m, m.openFolder()
+			}
+			if m.page == gamesPage || m.page == stagesPage || m.page == upgradePage {
 				return m, m.open()
 			}
 		case "enter":

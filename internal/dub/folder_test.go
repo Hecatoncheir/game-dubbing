@@ -87,6 +87,53 @@ func TestFolderRefreshCannotStartParent(t *testing.T) {
 	}
 }
 
+func TestFolderMenuStartsMarkedEpisodesInOrder(t *testing.T) {
+	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{DubText: "texts/dub"}}}
+	for _, id := range []string{"episode-08/other", "episode-06/b", "episode-07/c", "episode-05/sub/a"} {
+		p.Lines = append(p.Lines, lineSpec{ID: id, Character: "hero"})
+		if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte("Да!")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &dashboard{ctx: context.Background(), library: library{
+		games: []gameEntry{{name: "Пример", root: p.root, profile: p}}, env: environment{},
+	}, width: 90, height: 24}
+	m.browseFolders()
+	press := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
+	press(tea.KeyRight)
+	press(tea.KeyDown)
+	press(tea.KeySpace) // Сначала отмечена вложенная папка.
+	press(tea.KeyLeft)
+	press(tea.KeyDown)
+	press(tea.KeyDown)
+	press(tea.KeySpace)
+	press(tea.KeyUp)
+	press(tea.KeySpace)
+	press(tea.KeySpace) // Снять отметку и выставить снова.
+	press(tea.KeySpace)
+	press(tea.KeyUp)
+	press(tea.KeySpace) // Родитель включает вложенную папку один раз.
+	press(tea.KeyRight)
+	press(tea.KeyDown)
+	press(tea.KeySpace)
+	want := []string{"episode-05", "episode-06", "episode-07"}
+	if !slices.Equal(m.folder.marked, want) || m.live != nil {
+		t.Fatal("выбор при переходах по дереву", m.folder.marked)
+	}
+	press(tea.KeyLeft)
+	if !strings.Contains(m.View(), "[x] episode-06/") || !strings.Contains(m.View(), "реплик: 3") {
+		t.Fatal(m.View())
+	}
+	if got := m.folder.tree.lines(p, m.folder.targets()...); !slices.Equal(got, []lineSpec{p.Lines[3], p.Lines[1], p.Lines[2]}) {
+		t.Fatal("ожидались только отмеченные эпизоды по очереди", got)
+	}
+	press(tea.KeyEnter)
+	if m.live == nil || !strings.Contains(m.live.label, strings.Join(want, ", ")) {
+		t.Fatal("Enter на строке папки должен запускать весь выбор")
+	}
+	m.live.cancel()
+}
+
 func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	p, item, _ := reviewFixture(t)
 	id := item.line.ID
@@ -97,7 +144,7 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	if err := p.save(); err != nil {
 		t.Fatal(err)
 	}
-	if err := renderFolder(ctx, p.root, "s"); err != nil {
+	if err := renderFolders(ctx, p.root, true, "s"); err != nil {
 		t.Fatal(err)
 	}
 	p, err := readProfile(p.root, "render")
@@ -110,7 +157,7 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte(" \n")); err != nil {
 		t.Fatal(err)
 	}
-	err = renderFolder(ctx, p.root, "s")
+	err = renderFolders(ctx, p.root, true, "s")
 	if err == nil || !strings.Contains(err.Error(), "пустой текст") {
 		t.Fatal("новый запуск должен переозвучивать даже готовые реплики", err)
 	}

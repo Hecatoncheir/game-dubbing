@@ -315,7 +315,10 @@ func (m *dashboard) View() string {
 	case upgradePage:
 		keys = "↑↓ персонаж · Enter улучшить · Esc назад"
 	case folderPage:
-		keys = "↑↓ выбор · Enter открыть или озвучить · Esc выше"
+		keys = "Пробел отметить · → открыть · Enter выбрать · Esc выше"
+		if len(m.folder.marked) > 0 {
+			keys = "Пробел отметить · Enter озвучить · → открыть · Esc выше"
+		}
 	case reviewPage:
 		keys = "↑↓ выбор · Enter реплика · Esc назад"
 	case reviewLinePage:
