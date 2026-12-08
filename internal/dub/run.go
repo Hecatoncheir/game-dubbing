@@ -187,7 +187,7 @@ func Run(ctx context.Context, args []string) error {
 					return err
 				}
 				defer os.RemoveAll(dir)
-				take.previous, err = p.synthesize(ctx, "образец WAV", o.reference, "", take, dir)
+				take.previous, err = p.synthesize(ctx, lineSpec{Character: "образец WAV"}, o.reference, "", take, dir)
 				if err != nil {
 					return activity.CommandError(ctx, err)
 				}

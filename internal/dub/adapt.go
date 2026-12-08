@@ -138,7 +138,7 @@ func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, w
 		}
 		defer os.RemoveAll(attempt)
 		o := options{text: marked, reference: wav, subtitle: subtitle, tone: r}
-		path, err := p.synthesize(ctx, line.Character, reference, p.takeAdapter(line.Character), o, attempt)
+		path, err := p.synthesize(ctx, line, reference, p.takeAdapter(line.Character), o, attempt)
 		if err != nil {
 			return timedPhrase{}, err
 		}

@@ -1,6 +1,74 @@
 package dub
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"game-dubbing/internal/activity"
+)
+
+// Версия входит в имя файла. Меняем её при изменении правил распознавания
+// шёпота, пауз или составления инструкции.
+const voxDirectionVersion = "voxcpm2-direction-v1"
+const dubInstructionsDir = "translate_text_for_dub_instructions"
+
+func (p *profile) directionFile(id, key string) (string, error) {
+	root, oldDir := p.root, ".game-dubbing/voxcpm2/directions"
+	if id == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return "", err
+		}
+		root, oldDir = filepath.Join(cache, "game-dubbing", "voxcpm2"), "directions"
+	}
+	name := filepath.Join(id, key+".txt")
+	path := filepath.Join(root, dubInstructionsDir, name)
+	old := filepath.Join(root, oldDir, name)
+	return path, moveFileIfMissing(old, path)
+}
+
+func (p *profile) savedVoxDirection(ctx context.Context, id, spoken string, o options) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	audio, err := fileDigest(o.reference)
+	if err != nil {
+		return "", err
+	}
+	key := signature(voxDirectionVersion, audio, spoken, o.subtitle, o.forceWhisper, o.noIntonation)
+	path, cacheErr := p.directionFile(id, key)
+	if cacheErr == nil {
+		var saved string
+		saved, cacheErr = readTextFile(path)
+		if cacheErr == nil && saved != "" {
+			activity.Printf(ctx, "VoxCPM2 · инструкция прочитана из %s\n", path)
+			return saved, nil
+		}
+		if errors.Is(cacheErr, os.ErrNotExist) {
+			cacheErr = nil
+		}
+	}
+	track, err := voiceContour(ctx, o.reference, true)
+	if err != nil {
+		return "", err
+	}
+	direction := voxDirection(track, o)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if cacheErr == nil {
+		cacheErr = atomicWrite(path, []byte(direction+"\n"))
+	}
+	if cacheErr != nil {
+		activity.Printf(ctx, "VoxCPM2 · инструкция доступна только для текущего дубля · %v\n", cacheErr)
+	} else {
+		activity.Printf(ctx, "VoxCPM2 · инструкция сохранена в %s\n", path)
+	}
+	return direction, nil
+}
 
 // Модель воспринимает указание в скобках как описание подачи. Сомнительную
 // классификацию оставляем на усмотрение модели, которая также получает оригинал.

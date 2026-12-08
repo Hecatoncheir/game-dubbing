@@ -109,7 +109,7 @@ func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir
 	if _, ok := p.adapters[l.Character]; !ok && engineFrom(ctx) != sileroTTS {
 		return "", fmt.Errorf("не проверен адаптер %s для %s", l.Character, engineFrom(ctx))
 	}
-	return p.synthesize(ctx, l.Character, reference, p.takeAdapter(l.Character), o, dir)
+	return p.synthesize(ctx, l, reference, p.takeAdapter(l.Character), o, dir)
 }
 
 func (p *profile) takeAdapter(name string) string {
@@ -120,7 +120,8 @@ func (p *profile) takeAdapter(name string) string {
 	return ""
 }
 
-func (p *profile) synthesize(ctx context.Context, character, reference, adapter string, o options, dir string) (string, error) {
+func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter string, o options, dir string) (string, error) {
+	character := l.Character
 	mode := "по образцу"
 	if adapter != "" {
 		mode = "LoRA и образец"
@@ -135,11 +136,10 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 	prompt := engine.prompt(o.text, o.subtitle)
 	if engine == voxCPM {
 		reference = o.reference
-		track, err := voiceContour(ctx, reference, true)
+		direction, err := p.savedVoxDirection(ctx, l.ID, prompt, o)
 		if err != nil {
 			return "", err
 		}
-		direction := voxDirection(track, o)
 		activity.Printf(ctx, "VoxCPM2 · инструкция по подаче · %s\n", direction)
 		prompt = "(" + direction + ")" + prompt
 	}

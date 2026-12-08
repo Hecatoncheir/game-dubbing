@@ -43,7 +43,7 @@ func TestLegacyCharacterLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(p) // Первичный просмотр в меню ещё не переносит файлы.
-	if err := moveCharacterFile(p.file(legacyLoRA, "hero/"+key+".gguf"), p.file("voices/hero", key+".gguf")); err != nil {
+	if err := moveFileIfMissing(p.file(legacyLoRA, "hero/"+key+".gguf"), p.file("voices/hero", key+".gguf")); err != nil {
 		t.Fatal(err)
 	}
 	check(p) // Перезапуск между переносом весов и переносом состояния.

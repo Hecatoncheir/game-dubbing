@@ -29,7 +29,7 @@ type gamePaths struct {
 }
 
 func (d gamePaths) dirs() []string {
-	return []string{d.Characters, d.Original, d.OriginalText, d.TranslateText, d.DubText, d.Translate, d.Dist}
+	return []string{d.Characters, d.Original, d.OriginalText, d.TranslateText, d.DubText, dubInstructionsDir, d.Translate, d.Dist}
 }
 
 type character struct {
@@ -234,7 +234,7 @@ func (p *profile) validate(stage string) error {
 		if !localPath(p.Package.Archive) || path.Ext(p.Package.Archive) != ".zip" || !localPath(p.Package.Tree) || len(p.Package.Files) != 0 {
 			return fmt.Errorf("для package.tree нужны имя архива .zip и относительный путь к папке с готовыми файлами. Выберите один способ упаковки: tree или files")
 		}
-		for _, reserved := range []string{p.Paths.Dist, ".game-dubbing", reviewDir} {
+		for _, reserved := range []string{p.Paths.Dist, ".game-dubbing", reviewDir, dubInstructionsDir} {
 			if p.Package.Tree == reserved || strings.HasPrefix(reserved, p.Package.Tree+"/") || strings.HasPrefix(p.Package.Tree, reserved+"/") {
 				return fmt.Errorf("каталог package.tree пересекается со служебным каталогом %s", reserved)
 			}
