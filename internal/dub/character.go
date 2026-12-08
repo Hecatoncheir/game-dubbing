@@ -177,6 +177,42 @@ func (p *profile) allVoicesReady() bool {
 	return true
 }
 
+// Проверяем обязательные образцы до длительного отбора и обучения остальных голосов.
+func (p *profile) checkVoiceReference(name string) error {
+	path := p.file(p.Paths.Original, p.Characters[name].Reference)
+	st, err := os.Stat(path)
+	if err == nil && (!st.Mode().IsRegular() || st.Size() == 0) {
+		err = errors.New("нужен непустой звуковой файл")
+	}
+	if err == nil {
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			return f.Close()
+		}
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("образец голоса %s недоступен: %s (%w). Укажите существующую оригинальную запись этого персонажа в characters.%s.reference в spec.yaml", name, path, err, name)
+}
+
+func (p *profile) checkVoiceReferences(ctx context.Context) error {
+	var failures []error
+	for _, name := range slices.Sorted(maps.Keys(p.Characters)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := p.checkVoiceReference(name); err != nil {
+			if p.Progress.Characters != nil {
+				p.Progress.Characters[name] = "blocked"
+			}
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (p *profile) prepareVoices(ctx context.Context) error {
 	activity.Printf(ctx, "%s — подготовка голосов\n", p.Game)
 	done := p.readyVoices()

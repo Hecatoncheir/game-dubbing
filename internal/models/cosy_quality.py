@@ -1,6 +1,7 @@
 """Оценка исходных реплик на CPU. Файлы голосов остаются на компьютере."""
 import json
 import math
+import os
 import subprocess
 import sys
 
@@ -12,17 +13,30 @@ from scipy.signal import resample_poly
 from torchaudio.compliance.kaldi import fbank
 
 
+class AudioInputError(Exception):
+    pass
+
+
 def read_audio(path):
+    if not os.path.isfile(path):
+        raise AudioInputError(f"Файл записи не найден: {path}")
     try:
         x, rate = sf.read(path, always_2d=True, dtype="float32", frames=2_880_000)
+        if not x.size:
+            raise AudioInputError(f"Пустая запись: {path}")
         peak_fraction = np.mean(np.abs(x) > .997)
         mono = x.mean(axis=1)
         g = math.gcd(rate, 16000)
         return resample_poly(mono, 16000 // g, rate // g)[:480000], peak_fraction
     except sf.LibsndfileError:
-        data = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-t", "30",
-                                        "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
-        y = np.frombuffer(data, dtype="<f4")
+        proc = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-t", "30",
+                               "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True)
+        if proc.returncode < 0:
+            proc.check_returncode()
+        if proc.returncode or not proc.stdout:
+            reason = proc.stderr.decode(errors="replace").strip().splitlines()
+            raise AudioInputError(f"Не удалось прочитать {path}: {reason[-1] if reason else 'нет звука'}") from None
+        y = np.frombuffer(proc.stdout, dtype="<f4")
         return y, np.mean(np.abs(y) > .997)
 
 
@@ -82,15 +96,32 @@ opt.inter_op_num_threads = 1
 speaker, quality = [ort.InferenceSession(p, opt, providers=["CPUExecutionProvider"]) for p in (camp, dns)]
 polynomials = [[-.08397278, 1.22083953, .0052439], [-.13166888, 1.60915514, -.39604546],
                [-.06766283, 1.11546468, .04602535]]
-reference = vector(read_audio(data["reference"])[0])
+try:
+    y = read_audio(data["reference"])[0]
+    if len(y) < 400 or not np.isfinite(y).all():
+        raise AudioInputError("запись слишком короткая или содержит некорректные отсчёты")
+except AudioInputError as exc:
+    message = f"Образец голоса {data['reference']} непригоден для отбора: {exc}"
+    with open(output + ".error", "w", encoding="utf-8") as f:
+        f.write(message)
+    sys.exit(message)
+reference = vector(y)
 rivals = []
 for path in data.get("rivals") or []:
-    y = read_audio(path)[0]
-    if len(y) >= 12000:
+    try:
+        y = read_audio(path)[0]
+    except AudioInputError as exc:
+        print(f"Пропущен дополнительный образец: {exc}", flush=True)
+        continue
+    if len(y) >= 12000 and np.isfinite(y).all():
         rivals.append(vector(y))
 rows = []
 for index, row in enumerate(data["clips"], 1):
-    result = analyze(row)
+    try:
+        result = analyze(row)
+    except AudioInputError as exc:
+        print(f"Пропущена запись {row['id']}: {exc}", flush=True)
+        continue
     if result is not None:
         rows.append(result)
     if index % 20 == 0:

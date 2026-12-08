@@ -75,6 +75,9 @@ func (p *profile) cosyClipOrder(ctx context.Context, name string, c voiceCorpus,
 	if err := readJSON(file, &result); err == nil && result.Key == c.key {
 		return result.IDs, nil
 	}
+	if err := p.checkVoiceReference(name); err != nil {
+		return nil, err
+	}
 	trainCtx := ctx
 	if models.TrainingGPU(ctx) {
 		trainCtx = models.WithDevice(ctx, models.GPU)

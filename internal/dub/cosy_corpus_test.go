@@ -2,14 +2,41 @@ package dub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"game-dubbing/internal/activity"
 )
+
+func TestMissingLoRAReferenceReportedBeforeModelSetup(t *testing.T) {
+	p := newProfile(t.TempDir())
+	p.Characters = map[string]character{"hero": {Reference: "removed/ref.wav"}}
+	ctx := context.Background()
+	path := p.file(p.Paths.Original, "removed/ref.wav")
+	if err := p.checkVoiceReferences(ctx); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "characters.hero.reference") {
+		t.Fatal(err)
+	}
+	if _, err := p.cosyClipOrder(ctx, "hero", voiceCorpus{key: "x"}, t.TempDir(), t.TempDir()); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) || p.cosyTrainer != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWrite(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkVoiceReferences(ctx); err == nil || !strings.Contains(err.Error(), "непустой") {
+		t.Fatal(err)
+	}
+	if err := writePCM(path, pcm16{rate: 8000, channels: 1, samples: make([]byte, 32000)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkVoiceReferences(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestCosyValidationAndEpisodeSelection(t *testing.T) {
 	ids := []string{"chapter/a", "chapter/b", "shared/c", "shared/d", "intro/e"}

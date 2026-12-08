@@ -3,6 +3,8 @@ package models
 import (
 	"context"
 	_ "embed"
+	"fmt"
+	"os"
 	"path/filepath"
 )
 
@@ -35,5 +37,11 @@ func (c *CosyRuntime) RankClips(ctx context.Context, input, output string) error
 	if err := PrepareCosyQuality(ctx); err != nil {
 		return err
 	}
-	return modelCommand(ctx, c.vars(), filepath.Join(c.env, "bin/python"), "-u", "-c", cosyQualityScript, input, filepath.Join(c.root, "weights", "campplus.onnx"), filepath.Join(c.root, "dnsmos.onnx"), output)
+	err := modelCommand(ctx, c.vars(), filepath.Join(c.env, "bin/python"), "-u", "-c", cosyQualityScript, input, filepath.Join(c.root, "weights", "campplus.onnx"), filepath.Join(c.root, "dnsmos.onnx"), output)
+	if err != nil && ctx.Err() == nil {
+		if message, e := os.ReadFile(output + ".error"); e == nil {
+			return fmt.Errorf("%s: %w", message, err)
+		}
+	}
+	return err
 }

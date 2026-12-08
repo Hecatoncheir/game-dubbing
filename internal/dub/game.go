@@ -535,6 +535,11 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 	if err := nextUnit(ctx); err != nil {
 		return err
 	}
+	if stage == "build" && p.focus == nil {
+		if err := p.checkVoiceReferences(ctx); err != nil {
+			return err
+		}
+	}
 	if stage == "text" || stage == "adapt" || stage == "render" || stage == "build" {
 		imported, err := p.importMissingSubtitles(ctx, steam)
 		if err != nil {
