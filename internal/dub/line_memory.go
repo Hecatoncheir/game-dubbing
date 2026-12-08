@@ -49,17 +49,21 @@ func (m *lineMemory) sample(ctx context.Context, phase string) {
 
 func (m *lineMemory) write(ctx context.Context, phase string) {
 	pid := int(m.cosyPID.Load())
-	fields := []any{"реплика", m.line, "фаза", phase, "cosyvoice_pid", pid}
+	label := "cosyvoice"
+	if engineFrom(ctx) == voxCPM {
+		label = "voxcpm2"
+	}
+	fields := []any{"реплика", m.line, "фаза", phase, label + "_pid", pid}
 	cosy, ollama, err := speechProcessMemory("/proc", pid)
 	if err != nil {
 		fields = append(fields, "ошибка_замера", err)
 	} else {
 		if pid != 0 && len(cosy) == 0 {
-			fields = append(fields, "cosyvoice_rss_mib", "нет данных")
+			fields = append(fields, label+"_rss_mib", "нет данных")
 		} else {
-			fields = append(fields, "cosyvoice_rss_mib", cosy.totalMiB())
+			fields = append(fields, label+"_rss_mib", cosy.totalMiB())
 		}
-		fields = append(fields, "cosyvoice_процессы", cosy.detail(), "ollama_rss_mib", ollama.totalMiB(), "ollama_процессы", ollama.detail())
+		fields = append(fields, label+"_процессы", cosy.detail(), "ollama_rss_mib", ollama.totalMiB(), "ollama_процессы", ollama.detail())
 	}
 	activity.Log(ctx, "ОЗУ при озвучке", fields...)
 }

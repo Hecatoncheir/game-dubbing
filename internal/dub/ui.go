@@ -134,7 +134,7 @@ func (m *dashboard) availableStages() []gameStage {
 	if m.engine == sileroTTS {
 		items = slices.DeleteFunc(slices.Clone(items), func(s gameStage) bool { return s.id == "lora" })
 	}
-	if m.engine == cosyVoice && len(g.profile.Lines) > 0 {
+	if m.engine.curatedLoRA() && len(g.profile.Lines) > 0 {
 		items = append(items[:len(items):len(items)], gameStage{improveStage, "Улучшить готовую LoRA"})
 	}
 	if g.profile.Subtitles == nil {
@@ -667,7 +667,7 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 				switch m.device {
 				case models.Hybrid:
 					m.device = models.CPU
-					if m.engine == cosyVoice {
+					if m.engine.curatedLoRA() {
 						m.device = models.CosyAuto
 					}
 				case models.CosyAuto:
@@ -772,11 +772,11 @@ const cliHelp = `Русская озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
-По умолчанию CosyVoice 3 озвучивает на GPU и переходит на CPU при нехватке видеопамяти.
+По умолчанию VoxCPM2 озвучивает на GPU и переходит на CPU при нехватке видеопамяти.
 Для Qwen3-TTS и Silero по умолчанию выбран гибридный режим с синтезом на CPU.
 Перед командой можно указать --device cosy-auto, --device hybrid, --device cpu или --device gpu.
-По умолчанию CosyVoice 3 использует образец голоса персонажа и его LoRA, когда адаптер готов.
-Перед командой можно указать --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
+VoxCPM2 получает оригинал реплики, автоматическую инструкцию по подаче и готовую LoRA персонажа.
+Перед командой можно указать --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
 В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,

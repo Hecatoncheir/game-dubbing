@@ -42,7 +42,7 @@ type adapterState struct {
 }
 
 func (p *profile) needsAdapters(stage string) bool {
-	return p.engine != sileroTTS && (stage == "lora" || stage == "build" && p.engine == cosyVoice || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
+	return p.engine != sileroTTS && (stage == "lora" || stage == "build" && p.engine.curatedLoRA() || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
 }
 
 func (p *profile) verifiedClip(c voiceClip) bool {
@@ -146,7 +146,7 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 		return voiceClip{}, fmt.Errorf("%s: %w", l.ID, err)
 	}
 	minDuration, maxDuration, minWords := 1.5, 9.0, 3
-	if p.engine == cosyVoice {
+	if p.engine.curatedLoRA() {
 		minDuration, maxDuration, minWords = .73, 19, 2
 	}
 	if seconds < minDuration || seconds > maxDuration {
@@ -157,7 +157,7 @@ func (p *profile) corpusClip(ctx context.Context, l lineSpec, cinematic bool) (v
 		return voiceClip{}, err
 	}
 	count := len(transcriptWords(txt))
-	if p.engine == cosyVoice {
+	if p.engine.curatedLoRA() {
 		count = len(strings.Fields(normalizedSpeech(txt)))
 	}
 	if txt != "" && count < minWords {
@@ -179,7 +179,11 @@ func (p *profile) indexCorpora(ctx context.Context, names ...string) error {
 }
 
 func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...string) error {
-	p.engine = engineFrom(ctx)
+	if next := engineFrom(ctx); p.engine != next {
+		p.closeCosy()
+		p.cosyTrainer = nil
+		p.engine = next
+	}
 	p.cosySources = nil
 	if p.engine == sileroTTS {
 		p.corpora, p.adapters = nil, nil
@@ -202,7 +206,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 		}
 		if state.AdapterSHA != "" {
 			p.adapters[name] = state
-			if p.engine == cosyVoice && state.Clips < maxCosyClips && (mode == improveReady || mode == inspectForMenu && state.Check != nil) {
+			if p.engine.curatedLoRA() && state.Clips < maxCosyClips && (mode == improveReady || mode == inspectForMenu && state.Check != nil) {
 				checkSources[name] = true
 			}
 			if mode == improveReady && state.Clips < maxCosyClips {
@@ -210,7 +214,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 			}
 		} else if mode != improveReady {
 			missing[name] = true
-			if p.engine == cosyVoice {
+			if p.engine.curatedLoRA() {
 				checkSources[name] = true
 			}
 		}
@@ -222,7 +226,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 	cinematic := map[string]bool{}
 	for _, f := range p.Package.Files {
 		for _, t := range f.Timelines {
-			if p.engine == cosyVoice {
+			if p.engine.curatedLoRA() {
 				markOverlaps(t.Clips, overlap)
 			}
 			for _, c := range t.Clips {
@@ -269,7 +273,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 		}
 	}
 	var refs map[string]string
-	if p.engine == cosyVoice {
+	if p.engine.curatedLoRA() {
 		refs = p.qualityReferences()
 	}
 	checked := len(p.Lines)
@@ -289,7 +293,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 			return all[i].ID < all[j].ID
 		})
 		refHash := p.voices[name].referenceHash
-		if refHash == "" && p.engine == cosyVoice && p.Characters[name].Reference != "" {
+		if refHash == "" && p.engine.curatedLoRA() && p.Characters[name].Reference != "" {
 			refHash = p.originalHashes[strings.TrimSuffix(p.Characters[name].Reference, ".wav")]
 			if refHash == "" {
 				var err error
@@ -304,7 +308,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 		c := voiceCorpus{}
 		for _, clip := range all {
 			key := strings.Join(transcriptWords(clip.Text), " ")
-			if seenAudio[clip.Hash] || p.engine != cosyVoice && key != "" && seenText[key] {
+			if seenAudio[clip.Hash] || !p.engine.curatedLoRA() && key != "" && seenText[key] {
 				continue
 			}
 			seenAudio[clip.Hash], seenText[key] = true, true
@@ -312,11 +316,11 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 			c.seconds += clip.Seconds
 		}
 		recipe := "qwen3-0.6b-r8-a16-v1"
-		if p.engine == cosyVoice {
-			recipe = signature(cosyCorpusRecipe, refHash, refs)
+		if p.engine.curatedLoRA() {
+			recipe = signature(p.engine.corpusRecipe(), refHash, refs)
 		}
 		c.key = signature(recipe, p.SourceLanguage, c.clips)
-		if p.engine == cosyVoice {
+		if p.engine.curatedLoRA() {
 			c.legacyKey = c.key
 			refText, err := p.sourceText(strings.TrimSuffix(p.Characters[name].Reference, ".wav"))
 			if err != nil {
@@ -343,6 +347,9 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 
 func (p *profile) adapterDir(name string) string {
 	dir := p.file(p.Paths.Characters, name)
+	if p.engine == voxCPM {
+		return filepath.Join(dir, "voxcpm2")
+	}
 	if p.engine == cosyVoice {
 		return filepath.Join(dir, "cosyvoice3")
 	}
@@ -350,7 +357,7 @@ func (p *profile) adapterDir(name string) string {
 }
 func (p *profile) adapterFile(name, key string) string {
 	ext := ".gguf"
-	if p.engine == cosyVoice {
+	if p.engine.curatedLoRA() {
 		ext = ".safetensors"
 	}
 	return filepath.Join(p.adapterDir(name), key+ext)
@@ -451,9 +458,9 @@ func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp, pre
 	}
 	var run func(context.Context, string, string, uint64) error
 	output := filepath.Join(tmp, "adapter.gguf")
-	if p.engine == cosyVoice {
+	if p.engine.curatedLoRA() {
 		if p.cosyTrainer == nil {
-			p.cosyTrainer, err = models.PrepareCosy(ctx)
+			p.cosyTrainer, err = p.engine.prepare(ctx)
 		}
 		if err != nil {
 			return "", err
@@ -496,7 +503,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 			return s, err
 		}
 		defer os.RemoveAll(tmp)
-		if p.engine == cosyVoice {
+		if p.engine.curatedLoRA() {
 			return p.fitCosy(ctx, name, c, tmp, adapterState{})
 		}
 		rows, err := p.trainingRows(ctx, c, tmp)
@@ -524,7 +531,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 				return s, err
 			}
 		}
-	} else if p.engine == cosyVoice {
+	} else if p.engine.curatedLoRA() {
 		p.cosySelection(name).Report(ctx, 0, name+" · Недостаточно исходных записей для отбора")
 	}
 	if err = ctx.Err(); err != nil {

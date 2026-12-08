@@ -97,7 +97,7 @@ func prepareChatRAM(ctx context.Context) error {
 		}
 	}
 	if (separate || !fits()) && voices.profile != nil && voices.profile.cosy.Loaded() {
-		if err := reclaim("процесс CosyVoice", voices.profile.releaseCosy); err != nil {
+		if err := reclaim("процесс "+engineFrom(ctx).String(), voices.profile.releaseCosy); err != nil {
 			return err
 		}
 	}

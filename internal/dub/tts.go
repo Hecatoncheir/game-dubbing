@@ -19,11 +19,14 @@ const (
 	cosyVoice ttsEngine = iota
 	qwenTTS
 	sileroTTS
+	voxCPM
 	engineCount
 )
 
 func (e ttsEngine) String() string {
 	switch e {
+	case voxCPM:
+		return "VoxCPM2"
 	case qwenTTS:
 		return "Qwen3-TTS"
 	case sileroTTS:
@@ -32,8 +35,17 @@ func (e ttsEngine) String() string {
 	return "CosyVoice 3"
 }
 
+func (e ttsEngine) curatedLoRA() bool { return e == cosyVoice || e == voxCPM }
+
+func (e ttsEngine) prepare(ctx context.Context) (*models.CosyRuntime, error) {
+	if e == voxCPM {
+		return models.PrepareVox(ctx)
+	}
+	return models.PrepareCosy(ctx)
+}
+
 func (e ttsEngine) defaultDevice() models.Device {
-	if e == cosyVoice {
+	if e.curatedLoRA() {
 		return models.CosyAuto
 	}
 	return models.Hybrid
@@ -46,7 +58,10 @@ func withEngine(ctx context.Context, e ttsEngine) context.Context {
 }
 
 func engineFrom(ctx context.Context) ttsEngine {
-	engine, _ := ctx.Value(engineKey{}).(ttsEngine)
+	engine, ok := ctx.Value(engineKey{}).(ttsEngine)
+	if !ok {
+		return voxCPM
+	}
 	return engine
 }
 
@@ -75,6 +90,8 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 		return qwenPrompt(text)
 	case sileroTTS:
 		return sileroPrompt(text)
+	case voxCPM:
+		return cosyPrompt(text)
 	default:
 		return cosyBreathing(cosyPrompt(text), subtitle)
 	}
@@ -82,7 +99,7 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 
 func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir string) (string, error) {
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
-	if engineFrom(ctx) == cosyVoice {
+	if engineFrom(ctx).curatedLoRA() {
 		subtitle, err := readTextFile(p.file(p.Paths.TranslateText, l.ID+".txt"))
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
@@ -114,9 +131,23 @@ func (p *profile) synthesize(ctx context.Context, character, reference, adapter 
 	case qwenTTS:
 		return p.synthesizeQwen(ctx, character, o, dir, reference, adapter, mode)
 	}
-	prompt := cosyVoice.prompt(o.text, o.subtitle)
-	activity.Printf(ctx, "CosyVoice 3 · %s · %s · текст для синтеза: «%s»\n", character, mode, prompt)
-	out := filepath.Join(dir, "cosy.wav")
+	engine := engineFrom(ctx)
+	prompt := engine.prompt(o.text, o.subtitle)
+	if engine == voxCPM {
+		reference = o.reference
+		track, err := voiceContour(ctx, reference, true)
+		if err != nil {
+			return "", err
+		}
+		direction := voxDirection(track, o)
+		activity.Printf(ctx, "VoxCPM2 · инструкция по подаче · %s\n", direction)
+		prompt = "(" + direction + ")" + prompt
+	}
+	if o.enginePrompt != nil {
+		*o.enginePrompt = prompt
+	}
+	activity.Printf(ctx, "%s · %s · %s · текст для синтеза: «%s»\n", engine, character, mode, prompt)
+	out := filepath.Join(dir, "synth.wav")
 	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter)
 }
 
@@ -156,12 +187,12 @@ func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter 
 	if g != nil {
 		g.evictCosy = nil
 	}
-	budget, err := speechBudget(ctx, minimum, 512*mib, "Озвучка CosyVoice 3")
+	budget, err := speechBudget(ctx, minimum, 512*mib, "Озвучка "+engineFrom(ctx).String())
 	if err != nil {
 		return err
 	}
 	if p.cosy == nil {
-		p.cosy, err = models.PrepareCosy(ctx)
+		p.cosy, err = engineFrom(ctx).prepare(ctx)
 		if err != nil {
 			return err
 		}
@@ -205,7 +236,7 @@ func (p *profile) onCosyDevice(ctx context.Context, run func(context.Context) er
 	}
 	p.closeCosy()
 	p.cosyCPUOnly = true
-	activity.Retryf(ctx, "CosyVoice 3 переходит на CPU до конца операции · %v\n", err)
+	activity.Retryf(ctx, "%s переходит на CPU до конца операции · %v\n", engineFrom(ctx), err)
 	return run(models.WithDevice(ctx, models.CPU))
 }
 

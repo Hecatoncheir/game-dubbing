@@ -24,7 +24,7 @@ type startArg struct {
 	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для переозвучки выбранных папок, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
 }
 type variant struct {
-	Engine  string `json:"engine" jsonschema:"cosyvoice3, qwen3-tts или silero"`
+	Engine  string `json:"engine" jsonschema:"voxcpm2, cosyvoice3, qwen3-tts или silero"`
 	Text    string `json:"text,omitempty" jsonschema:"Текст с исправлениями или ударениями; по умолчанию текст профиля"`
 	Whisper bool   `json:"whisper,omitempty"`
 }
@@ -92,7 +92,7 @@ func workerDevice(ctx context.Context, requested string) string {
 }
 func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 	if in.Engine == "" {
-		in.Engine = map[ttsEngine]string{cosyVoice: "cosyvoice3", sileroTTS: "silero", qwenTTS: "qwen3-tts"}[engineFrom(ctx)]
+		in.Engine = map[ttsEngine]string{voxCPM: "voxcpm2", cosyVoice: "cosyvoice3", sileroTTS: "silero", qwenTTS: "qwen3-tts"}[engineFrom(ctx)]
 	}
 	in.Device = workerDevice(ctx, in.Device)
 	if in.Operation != "redub_folder" && (in.Folders != nil || in.ForceSynthesis) {

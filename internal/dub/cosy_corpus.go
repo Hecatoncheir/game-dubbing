@@ -18,6 +18,14 @@ import (
 
 const maxCosyClips = 800
 const cosyCorpusRecipe = "cosyvoice3-2512-curated-r8-a16-v1"
+
+func (e ttsEngine) corpusRecipe() string {
+	if e == voxCPM {
+		return "voxcpm2-2.0.3-curated-r8-a16-v1"
+	}
+	return cosyCorpusRecipe
+}
+
 const improveStage = "lora-upgrade"
 
 type corpusRow struct {
@@ -84,7 +92,7 @@ func (p *profile) cosyClipOrder(ctx context.Context, name string, c voiceCorpus,
 	}
 	var err error
 	if p.cosyTrainer == nil {
-		p.cosyTrainer, err = models.PrepareCosy(trainCtx)
+		p.cosyTrainer, err = p.engine.prepare(trainCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -411,12 +419,12 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 		}
 		manifest = append(manifest, trainingRow{audio, r.Text, r.Seconds, r.Validation})
 	}
-	activity.Action(ctx, fmt.Sprintf("Обучение LoRA · CosyVoice 3 · %s · %d реплик", name, len(rows)))
+	activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s · %d реплик", p.engine, name, len(rows)))
 	path, err := p.trainAdapter(ctx, manifest, tmp, oldFile)
 	if err != nil {
 		return active, err
 	}
-	report := cosyCorpusReport{Recipe: cosyCorpusRecipe, Rows: rows}
+	report := cosyCorpusReport{Recipe: p.engine.corpusRecipe(), Rows: rows}
 	if err = readJSON(path+".scores.json", &report.Scores); err != nil {
 		return active, err
 	}

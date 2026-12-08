@@ -95,7 +95,7 @@ func (p *profile) cosySourceKeys(ctx context.Context, wanted, cinema, overlap ma
 		}
 		lines[l.Character][l.ID] = source{audio, txt, cinema[l.ID]}
 	}
-	refs := signature(cosyCorpusRecipe, p.SourceLanguage, p.qualityReferences())
+	refs := signature(p.engine.corpusRecipe(), p.SourceLanguage, p.qualityReferences())
 	keys := make(map[string]cosySourceSet, len(wanted))
 	for name := range wanted {
 		ref := p.Characters[name].Reference

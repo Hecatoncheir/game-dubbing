@@ -17,6 +17,7 @@ import (
 type options struct {
 	naturalOnly                                bool
 	timing                                     *takeTiming
+	enginePrompt                               *string
 	tone                                       *recorder
 	delivery                                   *deliveryMode
 	noIntonation, forceWhisper, transferPitch  bool
@@ -94,12 +95,14 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			switch strings.ToLower(value) {
 			case "silero":
 				ctx = withEngine(ctx, sileroTTS)
+			case "voxcpm2":
+				ctx = withEngine(ctx, voxCPM)
 			case "cosyvoice3":
 				ctx = withEngine(ctx, cosyVoice)
 			case "qwen3-tts":
 				ctx = withEngine(ctx, qwenTTS)
 			default:
-				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите silero, cosyvoice3 или qwen3-tts", value)
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите voxcpm2, silero, cosyvoice3 или qwen3-tts", value)
 			}
 		case "--device":
 			switch strings.ToLower(value) {
@@ -117,8 +120,8 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 		}
 	}
 	ctx = models.WithDefaultDevice(ctx, engineFrom(ctx).defaultDevice())
-	if models.DeviceFrom(ctx) == models.CosyAuto && engineFrom(ctx) != cosyVoice {
-		return ctx, nil, errors.New("режим cosy-auto доступен для CosyVoice 3")
+	if models.DeviceFrom(ctx) == models.CosyAuto && !engineFrom(ctx).curatedLoRA() {
+		return ctx, nil, errors.New("режим cosy-auto доступен для VoxCPM2 и CosyVoice 3")
 	}
 	return ctx, args, nil
 }

@@ -218,7 +218,16 @@ func finishDelivery(ctx context.Context, fitted string, o options, dir string) (
 	if mode == unclearSpeech {
 		activity.Printf(ctx, "Неясно, есть ли шёпот. Требуется прослушивание.\n")
 	}
-	if mode != whisperedSpeech && !o.transferPitch {
+	// Если модель уже произнесла реплику шёпотом, сохраняем её естественный тембр.
+	naturalWhisper := false
+	if mode == whisperedSpeech && engineFrom(ctx) == voxCPM {
+		track, err := voiceContour(ctx, fitted, true)
+		if err != nil {
+			return "", err
+		}
+		naturalWhisper = detectDelivery(track) == whisperedSpeech
+	}
+	if naturalWhisper || mode != whisperedSpeech && !o.transferPitch {
 		activity.Action(ctx, "Естественная интонация и мягкое затухание")
 		if err := softenTails(ctx, pcm); err != nil {
 			return "", err

@@ -52,7 +52,7 @@ func needed(p *profile, stage string) needs {
 			return pakReader
 		}
 	}
-	if stage == improveStage || stage == "build" && p.engine == cosyVoice {
+	if stage == improveStage || stage == "build" && p.engine.curatedLoRA() {
 		for name := range p.adapters {
 			if p.needsCosyUpgrade(name) {
 				n |= training | asr
@@ -267,7 +267,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 	activity.CheckPoint(ctx, "Системные библиотеки", 0.95)
 	if models.DeviceFrom(ctx) == models.GPU {
 		native := voices | asr
-		if engineFrom(ctx) != cosyVoice {
+		if !engineFrom(ctx).curatedLoRA() {
 			native |= speech
 		}
 		info, gpuErr := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name", "--format=csv,noheader").Output()
@@ -311,7 +311,14 @@ func ttsRequirements(ctx context.Context) environment {
 			{"uv · установка средств обучения", training, trainer || onPath("uv"), "uv"},
 		}
 	}
-	runtime, weights := models.CosyStatus(activity.CheckRange(ctx, "Файлы синтеза", 0, 0.99))
+	engine := engineFrom(ctx)
+	status := models.CosyStatus
+	id, label := "cosy", engine.String()
+	if engine == voxCPM {
+		status = models.VoxStatus
+		id = "voxcpm2"
+	}
+	runtime, weights := status(activity.CheckRange(ctx, "Файлы синтеза", 0, 0.99))
 	trainCtx := ctx
 	if models.TrainingGPU(ctx) {
 		trainCtx = models.WithDevice(ctx, models.GPU)
@@ -319,23 +326,23 @@ func ttsRequirements(ctx context.Context) environment {
 	same := models.DeviceFrom(trainCtx).Speech() == models.DeviceFrom(ctx).Speech()
 	trainer := runtime
 	if !same {
-		trainer, _ = models.CosyStatus(activity.CheckRange(trainCtx, "Среда обучения", 0.99, 1))
+		trainer, _ = status(activity.CheckRange(trainCtx, "Среда обучения", 0.99, 1))
 	}
 	e := environment{{"DNSMOS · отбор чистых голосов", training, models.CosyQualityReady(trainCtx), "dnsmos"}}
 	speechUses := speech
-	name := "CosyVoice 3 · веса и синтез " + models.DeviceFrom(ctx).Speech().String()
+	name := label + " · веса и синтез " + models.DeviceFrom(ctx).Speech().String()
 	if same {
 		speechUses |= training
 		name += " и LoRA"
 	} else {
-		uses, label := training, "CosyVoice 3 · веса и обучение LoRA "
+		uses, title := training, label+" · веса и обучение LoRA "
 		if models.DeviceFrom(ctx) == models.CosyAuto {
 			uses |= speech
-			label = "CosyVoice 3 · озвучка и обучение LoRA "
+			title = label + " · озвучка и обучение LoRA "
 		}
-		e = append(e, requirement{label + models.DeviceFrom(trainCtx).Speech().String(), uses, weights && trainer, "cosy-trainer"})
+		e = append(e, requirement{title + models.DeviceFrom(trainCtx).Speech().String(), uses, weights && trainer, id + "-trainer"})
 	}
-	e = append(e, requirement{name, speechUses, weights && runtime, "cosy"})
+	e = append(e, requirement{name, speechUses, weights && runtime, id})
 	var install needs
 	if !runtime {
 		install |= speech
@@ -347,7 +354,10 @@ func ttsRequirements(ctx context.Context) environment {
 		install |= training
 	}
 	if install != 0 {
-		e = append(e, requirement{"uv · установка Python и библиотек CosyVoice", install, onPath("uv"), "uv"},
+		e = append(e, requirement{"uv · установка библиотек " + label, install, onPath("uv"), "uv"})
+	}
+	if install != 0 && engine == cosyVoice {
+		e = append(e,
 			requirement{"Компилятор C++ для библиотек CosyVoice", install, onPath("c++"), "gcc"},
 			requirement{"tar · распаковка CosyVoice", install, onPath("tar"), "tar"})
 	}
@@ -374,7 +384,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var dns bool
+	var dns, vox, voxTrainer bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
 		switch c.fix {
@@ -386,6 +396,10 @@ func installPlan(missing environment) ([]installStep, error) {
 			silero = true
 		case "openvoice":
 			openvoice = true
+		case "voxcpm2":
+			vox = true
+		case "voxcpm2-trainer":
+			voxTrainer = true
 		case "dnsmos":
 			dns = true
 		case "cosy":
@@ -428,6 +442,18 @@ func installPlan(missing environment) ([]installStep, error) {
 	if openvoice {
 		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})
 		encoder = false
+	}
+	if vox {
+		steps = append(steps, installStep{"Подготовить VoxCPM2 для озвучки", func(ctx context.Context) error { _, err := models.PrepareVox(ctx); return err }})
+	}
+	if voxTrainer {
+		steps = append(steps, installStep{"Подготовить VoxCPM2 для GPU и LoRA", func(ctx context.Context) error {
+			if models.TrainingGPU(ctx) {
+				ctx = models.WithDevice(ctx, models.GPU)
+			}
+			_, err := models.PrepareVox(ctx)
+			return err
+		}})
 	}
 	if cosy {
 		steps = append(steps, installStep{"Подготовить CosyVoice 3 для озвучки", func(ctx context.Context) error { _, err := models.PrepareCosy(ctx); return err }})

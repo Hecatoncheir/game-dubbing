@@ -22,7 +22,7 @@ var cosyWeights = []modelAsset{
 	{"CosyVoice-BlankEN/model.safetensors", "130282af0dfa9fe5840737cc49a0d339d06075f83c5a315c3372c9a0740d0b96"},
 	{"CosyVoice-BlankEN/tokenizer_config.json", "482bd979881423375ca5414e4e0d94cd7c5349dbb17fffd46b4d36d71e62a1bc"},
 	{"CosyVoice-BlankEN/vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"},
-	{"campplus.onnx", "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"},
+	{"campplus.onnx", speakerHash},
 	{"cosyvoice3.yaml", "f5a6b2c6f05139d0f18861a1fe506f751e787026b77c05f7e8fef9f8a4405965"},
 	{"flow.pt", "a6fab32a7825e5b0bc855ddd948f8db9370b0a786fbc249caa4595e95b608e4b"},
 	{"hift.pt", "b279d7641eb97ae55b3b540cfba4f953c26492a2df758328a89a4d007ab87a65"},
@@ -43,6 +43,7 @@ var cosyRequirements string
 
 type CosyRuntime struct {
 	root, env string
+	vox       bool
 	runner    *cosyWorker
 }
 
@@ -55,7 +56,27 @@ func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 	return &CosyRuntime{root: root, env: filepath.Join(root, "env-v1-"+strings.ToLower(DeviceFrom(ctx).Speech().String()))}, nil
 }
 
+func (c *CosyRuntime) name() string {
+	if c.vox {
+		return "VoxCPM2"
+	}
+	return "CosyVoice 3"
+}
+
+func (c *CosyRuntime) script(train bool) string {
+	if !c.vox {
+		return cosyScript
+	}
+	if train {
+		return voxScript + "\n" + voxTrainScript
+	}
+	return voxScript
+}
+
 func (c *CosyRuntime) vars() []string {
+	if c.vox {
+		return []string{"PYTHONPATH=", "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "TOKENIZERS_PARALLELISM=false", "OMP_NUM_THREADS=3", "MKL_NUM_THREADS=3", "OPENBLAS_NUM_THREADS=2"}
+	}
 	return []string{
 		"PYTHONPATH=" + filepath.Join(c.root, "source") + ":" + filepath.Join(c.root, "matcha"),
 		"PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
@@ -200,6 +221,6 @@ func (c *CosyRuntime) TrainCompared(ctx context.Context, manifest, output string
 	if device == CPU {
 		env = append(env, "CUDA_VISIBLE_DEVICES=")
 	}
-	command := []string{"-u", "-c", cosyScript, "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output, previous}
+	command := []string{"-u", "-c", c.script(true), "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output, previous}
 	return modelCommand(ctx, env, filepath.Join(c.env, "bin/python"), command...)
 }

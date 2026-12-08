@@ -19,7 +19,7 @@ const (
 func (d Device) String() string {
 	switch d {
 	case CosyAuto:
-		return "CosyVoice GPU → CPU"
+		return "Синтез GPU → CPU"
 	case CPU:
 		return "CPU"
 	case GPU:

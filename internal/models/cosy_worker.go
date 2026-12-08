@@ -18,7 +18,7 @@ import (
 	"game-dubbing/internal/platform"
 )
 
-var ErrCosyVRAM = errors.New("недостаточно видеопамяти для CosyVoice")
+var ErrCosyVRAM = errors.New("недостаточно видеопамяти для синтеза")
 
 // Один процесс обслуживает последовательные запросы одной операции. Отдельный
 // stdout для ответов позволяет передавать диагностику библиотеки прямо в CLI.
@@ -89,7 +89,7 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 		}
 		env = append(env, "CUDA_VISIBLE_DEVICES=", "OMP_NUM_THREADS="+strconv.Itoa(threads), "MKL_NUM_THREADS="+strconv.Itoa(threads))
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-u", "-c", cosyScript, "serve", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10))
+	cmd := exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-u", "-c", c.script(false), "serve", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10))
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = activity.Stderr(ctx)
 	platform.CommandGroup(cmd, true)
@@ -103,7 +103,7 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 		input.Close()
 		return err
 	}
-	activity.Printf(ctx, "Загрузка CosyVoice 3 · %s · потоков CPU: %d\n", device, threads)
+	activity.Printf(ctx, "Загрузка %s · %s · потоков CPU: %d\n", c.name(), device, threads)
 	if err = cmd.Start(); err != nil {
 		input.Close()
 		output.Close()
@@ -123,7 +123,7 @@ func (w *cosyWorker) reply() error {
 		Error                   string
 	}
 	if err := w.replies.Decode(&r); err != nil {
-		return fmt.Errorf("ответ процесса CosyVoice: %w", err)
+		return fmt.Errorf("ответ процесса синтеза: %w", err)
 	}
 	if r.OOM {
 		return fmt.Errorf("%w: %s", ErrCosyVRAM, r.Error)
@@ -132,13 +132,13 @@ func (w *cosyWorker) reply() error {
 		return fmt.Errorf("%w: %s", ErrDeviceUnavailable, r.Error)
 	}
 	if !r.Ready {
-		return fmt.Errorf("синтезатор CosyVoice: %s", r.Error)
+		return fmt.Errorf("синтезатор: %s", r.Error)
 	}
 	return nil
 }
 
 func (c *CosyRuntime) request(ctx context.Context, budget uint64, req cosyRequest) error {
-	return RunInference(ctx, "CosyVoice", speechTimeout(req.Text), func(call context.Context) error {
+	return RunInference(ctx, c.name(), speechTimeout(req.Text), func(call context.Context) error {
 		return c.exchange(ctx, call, budget, req)
 	})
 }

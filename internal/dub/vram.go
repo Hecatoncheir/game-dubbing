@@ -210,7 +210,7 @@ func gpuBudget(ctx context.Context, need uint64, phase string) (uint64, error) {
 	}
 	budget, err := g.budget(ctx, need, phase)
 	if err != nil && g.evictCosy != nil && ctx.Err() == nil {
-		activity.Printf(ctx, "Освобождаю CosyVoice перед этапом «%s»\n", phase)
+		activity.Printf(ctx, "Освобождаю %s перед этапом «%s»\n", engineFrom(ctx), phase)
 		g.evictCosy()
 		g.evictCosy = nil
 		budget, err = g.budget(ctx, need, phase)

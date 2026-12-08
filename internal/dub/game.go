@@ -851,8 +851,8 @@ func (p *profile) importMissingSubtitles(ctx context.Context, steam string) (boo
 }
 
 func improveGame(ctx context.Context, root, name string) error {
-	if engineFrom(ctx) != cosyVoice {
-		return errors.New("улучшение LoRA доступно для CosyVoice 3")
+	if !engineFrom(ctx).curatedLoRA() {
+		return errors.New("улучшение LoRA доступно для VoxCPM2 и CosyVoice 3")
 	}
 	return withRAM(ctx, func(ctx context.Context) error {
 		lock, err := openProfileLock(root)
@@ -871,7 +871,7 @@ func improveGame(ctx context.Context, root, name string) error {
 }
 
 func (p *profile) prepareStageAdapters(ctx context.Context, stage string, speakers []string) error {
-	if stage == "build" && p.engine == cosyVoice && p.focus == nil {
+	if stage == "build" && p.engine.curatedLoRA() && p.focus == nil {
 		if err := p.improveCosy(ctx, ""); err != nil {
 			return err
 		}

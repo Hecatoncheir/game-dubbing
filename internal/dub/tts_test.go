@@ -18,7 +18,8 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		tts    ttsEngine
 		device models.Device
 	}{
-		{nil, cosyVoice, models.CosyAuto},
+		{nil, voxCPM, models.CosyAuto},
+		{[]string{"--tts=voxcpm2"}, voxCPM, models.CosyAuto},
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
 		{[]string{"--tts=qwen3-tts"}, qwenTTS, models.Hybrid},
 		{[]string{"--tts=silero"}, sileroTTS, models.Hybrid},
@@ -35,13 +36,13 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 			t.Fatal(args)
 		}
 	}
-	m := dashboard{ctx: ctx, startupPrompt: true}
-	lib := library{env: environment{{"CosyVoice 3", speech, false, "cosy"}}}
-	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "CosyVoice") {
+	m := dashboard{ctx: ctx, engine: engineFrom(ctx), startupPrompt: true}
+	lib := library{env: environment{{"VoxCPM2", speech, false, "voxcpm2"}}}
+	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "VoxCPM2") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	for _, want := range []ttsEngine{qwenTTS, sileroTTS, cosyVoice} {
+	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM} {
 		m.loading = false
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
 		if cmd == nil || engineFrom(m.selection()) != want {
@@ -55,7 +56,7 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 	ctx := context.Background()
 	state := lineState{Input: "text", Audio: "wav"}
 	var firstKey string
-	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, qwenTTS, cosyVoice} {
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, qwenTTS, cosyVoice, voxCPM} {
 		selected := withEngine(ctx, engine)
 		if err := p.indexCorpora(selected); err != nil {
 			t.Fatal(err)
@@ -68,7 +69,11 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 				t.Fatal("несовместимость с сохранённым прогрессом Qwen")
 			}
 		} else {
-			want := p.file("characters", filepath.Join("hero", "cosyvoice3", corpus.key+".safetensors"))
+			subdir := "cosyvoice3"
+			if engine == voxCPM {
+				subdir = "voxcpm2"
+			}
+			want := p.file("characters", filepath.Join("hero", subdir, corpus.key+".safetensors"))
 			if corpus.key == firstKey || p.adapterFile("hero", corpus.key) != want || folderTakeKey(selected, state) == signature(state.Input, state.Audio) {
 				t.Fatal("пересечение данных двух движков")
 			}
@@ -138,5 +143,30 @@ func TestSileroMenuUsesFingerprints(t *testing.T) {
 	m.switchEngine()
 	if m.engine != sileroTTS || stageIndex("lora") >= 0 || m.stage != stageIndex("characters") {
 		t.Fatal("выбор подготовки голосов для Silero")
+	}
+}
+
+func TestVoxDirectionFromOriginalAndText(t *testing.T) {
+	track := make([]voiceFrame, 65)
+	for i := range track {
+		track[i].hz = 160
+		track[i].db = -12
+	}
+	for i := 20; i < 44; i++ {
+		track[i].db = -70
+	}
+	opts := options{text: "Ты здесь?", subtitle: "(вздох) Ты здесь?"}
+	direction := voxDirection(track, opts)
+	for _, cue := range []string{"question", "pauses", "sigh"} {
+		if !strings.Contains(direction, cue) {
+			t.Errorf("Отсутствует %s в %q", cue, direction)
+		}
+	}
+	if strings.Contains(direction, "whisper") {
+		t.Fatal(direction)
+	}
+	opts.forceWhisper = true
+	if !strings.Contains(voxDirection(track, opts), "whisper") {
+		t.Fatal("не применён ручной выбор шёпота")
 	}
 }

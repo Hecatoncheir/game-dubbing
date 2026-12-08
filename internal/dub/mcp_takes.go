@@ -122,8 +122,10 @@ func (p *profile) makeVariant(ctx context.Context, l lineSpec, v variant, index,
 		if err != nil {
 			return err
 		}
-		t.Spoken, t.Speed, err = p.recordTake(ctx, l, t.Text, wav, options{delivery: &t.Delivery, forceWhisper: v.Whisper})
-		t.Prompt = engineFrom(ctx).prompt(t.Spoken, texts.Translation)
+		t.Spoken, t.Speed, err = p.recordTake(ctx, l, t.Text, wav, options{delivery: &t.Delivery, forceWhisper: v.Whisper, enginePrompt: &t.Prompt})
+		if t.Prompt == "" {
+			t.Prompt = engineFrom(ctx).prompt(t.Spoken, texts.Translation)
+		}
 		return err
 	})
 	if err != nil {
