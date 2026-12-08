@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +102,13 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 		got, err := estimateFolders(ctx, root, tree, dirs, reuse, nil)
 		if err != nil || got != want {
 			t.Fatalf("прогноз %+v, ожидался %+v: %v", got, want, err)
+		}
+		api := dubbingMCP{filepath.Dir(root)}
+		args := redubArg{Game: filepath.Base(root), Folders: []string{dirs[2], dirs[0], dirs[1], dirs[0]}, ForceSynthesis: !reuse}
+		result, err := api.estimateRedub(ctx, args)
+		if err != nil || result["copy"] != got.copied || result["keep"] != got.kept || result["synthesize"] != got.synth ||
+			result["resumed"] != got.resumed || result["unavailable"] != got.unavailable || result["total"] != len(dirs) {
+			t.Fatalf("прогноз MCP расходится с CLI: %v, %v", result, err)
 		}
 	}
 	checkEstimate(true, folderEstimate{copied: 3})

@@ -43,11 +43,15 @@ func (plan folderProjection) next(ctx context.Context, p *profile, l lineSpec, k
 // Прогноз работает на собственной копии прогресса. Выбор дубля тот же,
 // что при озвучке, но вместо записи WAV запоминаются только его параметры.
 func estimateFolders(ctx context.Context, root string, tree *dubFolders, dirs []string, reuse bool, progress func(int)) (folderEstimate, error) {
-	var counts folderEstimate
 	p, err := readProfile(root, "render")
 	if err != nil {
-		return counts, err
+		return folderEstimate{}, err
 	}
+	return p.estimateFolders(ctx, tree, dirs, reuse, progress)
+}
+
+func (p *profile) estimateFolders(ctx context.Context, tree *dubFolders, dirs []string, reuse bool, progress func(int)) (folderEstimate, error) {
+	var counts folderEstimate
 	lines := tree.lines(p, dirs...)
 	pending, _, err := p.pendingFolderLines(ctx, lines, p.Progress.FolderRuns[folderRunKey(dirs)], reuse)
 	if err != nil {

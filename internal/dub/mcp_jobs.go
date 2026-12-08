@@ -20,11 +20,8 @@ import (
 )
 
 type startArg struct {
-	Game      string `json:"game"`
-	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для замены WAV подготовленной папки, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
-	Folder    string `json:"folder,omitempty"`
-	Engine    string `json:"engine,omitempty" jsonschema:"cosyvoice3, qwen3-tts или silero"`
-	Device    string `json:"device,omitempty" jsonschema:"cosy-auto, hybrid, cpu или gpu"`
+	redubArg
+	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для переозвучки выбранных папок, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
 }
 type variant struct {
 	Engine  string `json:"engine" jsonschema:"cosyvoice3, qwen3-tts или silero"`
@@ -52,26 +49,28 @@ type takeResult struct {
 	Speed    float64 `json:"speed"`
 }
 type jobReport struct {
-	Retries   int          `json:"retries"`
-	LastRetry string       `json:"last_retry,omitempty"`
-	Job       string       `json:"job"`
-	Game      string       `json:"game"`
-	Operation string       `json:"operation"`
-	Folder    string       `json:"folder,omitempty"`
-	ID        string       `json:"line_id,omitempty"`
-	State     string       `json:"state"`
-	Started   time.Time    `json:"started"`
-	Updated   time.Time    `json:"updated"`
-	Stage     string       `json:"stage,omitempty"`
-	Item      string       `json:"item,omitempty"`
-	Done      int          `json:"done"`
-	Total     int          `json:"total"`
-	LastSaved string       `json:"last_saved_line,omitempty"`
-	SavedAt   *time.Time   `json:"last_saved_at,omitempty"`
-	Error     string       `json:"error,omitempty"`
-	Recent    []string     `json:"recent,omitempty"`
-	Takes     []takeResult `json:"takes,omitempty"`
-	Journal   string       `json:"journal,omitempty"`
+	Retries        int          `json:"retries"`
+	LastRetry      string       `json:"last_retry,omitempty"`
+	Job            string       `json:"job"`
+	Game           string       `json:"game"`
+	Operation      string       `json:"operation"`
+	Folder         string       `json:"folder,omitempty"`
+	Folders        []string     `json:"folders,omitempty"`
+	ForceSynthesis bool         `json:"force_synthesis,omitempty"`
+	ID             string       `json:"line_id,omitempty"`
+	State          string       `json:"state"`
+	Started        time.Time    `json:"started"`
+	Updated        time.Time    `json:"updated"`
+	Stage          string       `json:"stage,omitempty"`
+	Item           string       `json:"item,omitempty"`
+	Done           int          `json:"done"`
+	Total          int          `json:"total"`
+	LastSaved      string       `json:"last_saved_line,omitempty"`
+	SavedAt        *time.Time   `json:"last_saved_at,omitempty"`
+	Error          string       `json:"error,omitempty"`
+	Recent         []string     `json:"recent,omitempty"`
+	Takes          []takeResult `json:"takes,omitempty"`
+	Journal        string       `json:"journal,omitempty"`
 }
 
 func modelOptions(ctx context.Context, engine, device string) (context.Context, error) {
@@ -96,11 +95,18 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 		in.Engine = map[ttsEngine]string{cosyVoice: "cosyvoice3", sileroTTS: "silero", qwenTTS: "qwen3-tts"}[engineFrom(ctx)]
 	}
 	in.Device = workerDevice(ctx, in.Device)
+	if in.Operation != "redub_folder" && (in.Folders != nil || in.ForceSynthesis) {
+		return nil, errors.New("folders и force_synthesis применяются только к redub_folder")
+	}
 	switch in.Operation {
 	case "render_missing":
 	case "redub_folder":
+		_, _, dirs, err := a.folderSelection(in.redubArg)
+		if err != nil {
+			return nil, err
+		}
 		if in.Folder == "" {
-			return nil, errors.New("укажите папку подготовленных текстов")
+			in.Folders = dirs
 		}
 	case "build", "pack", "subtitles":
 		if in.Folder != "" {
@@ -109,7 +115,7 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 	default:
 		return nil, errors.New("неизвестная операция")
 	}
-	if in.Folder != "" && !localPath(in.Folder) {
+	if in.Operation == "render_missing" && in.Folder != "" && !localPath(in.Folder) {
 		return nil, errors.New("недопустимая папка")
 	}
 	if _, err := modelOptions(ctx, in.Engine, in.Device); err != nil {
@@ -137,7 +143,7 @@ func (a dubbingMCP) compare(ctx context.Context, in compareArg) (object, error) 
 	if _, err = p.findLine(in.ID); err != nil {
 		return nil, err
 	}
-	return a.launch(in.Game, jobRequest{Start: startArg{Game: in.Game, Operation: "compare", Device: in.Device}, ID: in.ID, Variants: in.Variants})
+	return a.launch(in.Game, jobRequest{Start: startArg{Operation: "compare", redubArg: redubArg{Game: in.Game, Device: in.Device}}, ID: in.ID, Variants: in.Variants})
 }
 func jobID() (string, error) {
 	var buf [16]byte
@@ -180,6 +186,9 @@ func (a dubbingMCP) launch(game string, req jobRequest) (object, error) {
 	defer alive.Close()
 	now := time.Now()
 	st := jobReport{Job: id, Game: game, Operation: req.Start.Operation, Folder: req.Start.Folder, ID: req.ID, State: "starting", Started: now, Updated: now}
+	if req.Start.Operation == "redub_folder" {
+		st.Folders, st.ForceSynthesis = req.Start.dirs(), req.Start.ForceSynthesis
+	}
 	if err = saveJSON(filepath.Join(dir, "request.json"), req); err != nil {
 		return nil, err
 	}
@@ -446,7 +455,7 @@ func runJob(ctx context.Context, root string, r jobRequest, take func(takeResult
 	}
 	switch r.Start.Operation {
 	case "redub_folder":
-		return renderFolders(ctx, root, true, r.Start.Folder)
+		return renderFolders(ctx, root, !r.Start.ForceSynthesis, r.Start.dirs()...)
 	case "build", "pack", "subtitles":
 		return processGame(ctx, root, r.Start.Operation, "")
 	case "render_missing":

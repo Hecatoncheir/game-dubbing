@@ -4,9 +4,30 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestMCPFolderSelection(t *testing.T) {
+	tree := &dubFolders{dirs: map[string]*dubFolder{
+		".": {count: 3}, "act": {count: 1}, "act/sub": {count: 1},
+		"act-other": {count: 1}, "final": {count: 1}, "empty": {},
+	}}
+	dirs, err := tree.selection([]string{"final", "act/sub", "act-other", "act", "final"})
+	if err != nil || !slices.Equal(dirs, []string{"act", "act-other", "final"}) {
+		t.Fatal(dirs, err)
+	}
+	dirs, err = tree.selection([]string{"final", "."})
+	if err != nil || !slices.Equal(dirs, []string{"."}) {
+		t.Fatal(dirs, err)
+	}
+	for _, invalid := range [][]string{nil, {""}, {"empty"}, {"../outside"}, {"act", "act/unknown"}} {
+		if _, err := tree.selection(invalid); err == nil {
+			t.Fatalf("принята очередь %v", invalid)
+		}
+	}
+}
 
 func TestMCPCompareAndSelectEarlierTake(t *testing.T) {
 	ctx := context.Background()
