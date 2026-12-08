@@ -170,6 +170,34 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	}
 }
 
+func TestFolderEstimateFollowsSelectionAndIgnoresOldResults(t *testing.T) {
+	p, _, _ := reviewFixture(t)
+	m := &dashboard{ctx: context.Background(), library: library{games: []gameEntry{{root: p.root, profile: p}}}, width: 90, height: 24}
+	m.browseFolders()
+	first := m.syncFolderEstimate()
+	old := m.estimate
+	_, current := m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if current == nil || m.estimate == old || !slices.Equal(m.estimate.dirs, []string{"s"}) || first() != nil {
+		t.Fatal("изменение выбора должно отменять старую проверку")
+	}
+	m.Update(folderEstimateMsg{request: old, result: &folderEstimate{synth: 123}})
+	if !strings.Contains(m.View(), "Проверяю готовые WAV") {
+		t.Fatal("меню приняло устаревшие счётчики", m.View())
+	}
+	m.Update(current())
+	if !strings.Contains(m.View(), "скопировать 0 · оставить на месте 0 · озвучить 1") || m.live != nil {
+		t.Fatal("ожидался прогноз выбранной папки до запуска", m.View())
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	if cmd == nil || m.estimate.reuse || m.estimate.result != nil {
+		t.Fatal("переключение U должно обновить прогноз")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.estimate != nil || cmd() != nil {
+		t.Fatal("выход из меню должен отменить проверку")
+	}
+}
+
 func TestFolderRejectsRedirectedOutput(t *testing.T) {
 	p := &profile{root: t.TempDir(), spec: spec{Paths: gamePaths{Translate: "output"}}}
 	base := p.file(p.Paths.Translate, "")

@@ -11,7 +11,13 @@ import (
 )
 
 type takePhrase struct{ character, text string }
-type folderTakes map[takePhrase]map[string]lineSpec
+type takeGroup map[string]lineSpec
+type folderTakes map[takePhrase]takeGroup
+
+func (g takeGroup) hasAlternative(id string) bool {
+	_, own := g[id]
+	return len(g) > 1 || len(g) == 1 && !own
+}
 
 func phraseForTake(l lineSpec, text string) takePhrase {
 	return takePhrase{l.Character, strings.Join(strings.Fields(text), " ")}
@@ -22,9 +28,12 @@ func (takes folderTakes) add(p *profile, l lineSpec) {
 	if err != nil || text == "" {
 		return
 	}
-	key := phraseForTake(l, text)
+	takes.include(l, phraseForTake(l, text))
+}
+
+func (takes folderTakes) include(l lineSpec, key takePhrase) {
 	if takes[key] == nil {
-		takes[key] = make(map[string]lineSpec)
+		takes[key] = takeGroup{}
 	}
 	takes[key][l.ID] = l
 }
@@ -48,9 +57,10 @@ type matchingTake struct {
 	modified time.Time
 	audio    []byte
 	state    lineState
+	format   wavInfo
 }
 
-func (p *profile) matchingFolderTake(l lineSpec, key takePhrase, original wavInfo) *matchingTake {
+func (p *profile) matchingFolderTake(l lineSpec, key takePhrase) *matchingTake {
 	s := p.Progress.Lines[l.ID]
 	if s.State != "ready" || s.UseOriginal {
 		return nil
@@ -74,24 +84,41 @@ func (p *profile) matchingFolderTake(l lineSpec, key takePhrase, original wavInf
 		return nil
 	}
 	wav, err := readPCM16(raw)
-	if err != nil || wav.rate != original.Rate || int64(wav.frames()) != original.Frames || wav.channels != 1 && wav.channels != original.Channels {
+	if err != nil {
 		return nil
 	}
-	return &matchingTake{l.ID, info.ModTime(), raw, s}
+	return &matchingTake{l.ID, info.ModTime(), raw, s, pcmFormat(wav)}
+}
+
+func pcmFormat(w pcm16) wavInfo {
+	return wavInfo{Rate: w.rate, Channels: w.channels, Frames: int64(w.frames())}
+}
+
+func originalTakeFormat(ctx context.Context, path string) (wavInfo, error) {
+	if pcm, err := readWave(path); err == nil {
+		return pcmFormat(pcm), nil
+	}
+	return probe(ctx, path)
 }
 
 func (takes folderTakes) newest(ctx context.Context, p *profile, l lineSpec, text string) (*matchingTake, error) {
 	key := phraseForTake(l, text)
 	group := takes[key]
-	if _, own := group[l.ID]; len(group) == 0 || own && len(group) == 1 {
+	if !group.hasAlternative(l.ID) {
 		return nil, nil
 	}
-	path := p.file(p.Paths.Original, l.ID+".wav")
-	var original wavInfo
-	if pcm, err := readWave(path); err == nil {
-		original = wavInfo{Rate: pcm.rate, Channels: pcm.channels, Frames: int64(pcm.frames())}
-	} else if original, err = probe(ctx, path); err != nil {
+	original, err := originalTakeFormat(ctx, p.file(p.Paths.Original, l.ID+".wav"))
+	if err != nil {
 		return nil, ctx.Err()
+	}
+	return group.choose(ctx, l.ID, original, func(candidate lineSpec) *matchingTake {
+		return p.matchingFolderTake(candidate, key)
+	})
+}
+
+func (group takeGroup) choose(ctx context.Context, id string, original wavInfo, lookup func(lineSpec) *matchingTake) (*matchingTake, error) {
+	if !group.hasAlternative(id) {
+		return nil, nil
 	}
 	var best *matchingTake
 	hasOther := false
@@ -99,11 +126,15 @@ func (takes folderTakes) newest(ctx context.Context, p *profile, l lineSpec, tex
 		if err := nextUnit(ctx); err != nil {
 			return nil, err
 		}
-		take := p.matchingFolderTake(candidate, key, original)
+		take := lookup(candidate)
 		if take == nil {
 			continue
 		}
-		hasOther = hasOther || take.id != l.ID
+		format := take.format
+		if format.Rate != original.Rate || format.Frames != original.Frames || format.Channels != 1 && format.Channels != original.Channels {
+			continue
+		}
+		hasOther = hasOther || take.id != id
 		if best == nil || take.modified.After(best.modified) || take.modified.Equal(best.modified) && take.id < best.id {
 			best = take
 		}

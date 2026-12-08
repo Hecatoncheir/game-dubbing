@@ -187,6 +187,7 @@ func (m *dashboard) folderLines() []string {
 		mode = "Готовые дубли: озвучивать заново · U переключить"
 	}
 	rows := []string{paint(accent, clean(path.Join(p.Paths.DubText, f.dir))+"/"), paint(muted, hint), mode}
+	rows = append(rows, m.estimate.lines(total, m.bodyWidth())...)
 	rows = rows[:min(len(rows), max(0, m.bodyHeight()-1))]
 	visible := max(1, m.bodyHeight()-len(rows))
 	start := max(0, f.index-visible+1)

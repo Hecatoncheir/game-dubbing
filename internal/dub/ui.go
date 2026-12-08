@@ -184,6 +184,7 @@ type dashboard struct {
 	resources           *resourceSample
 	resourceRead        sync.Mutex
 	folder              *folderMenu
+	estimate            *folderEstimateRequest
 	review              *reviewMenu
 	helpBack            screen
 	waitG               bool
@@ -478,7 +479,19 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 }
 
 func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.handleMessage(msg)
+	if estimate := m.syncFolderEstimate(); estimate != nil {
+		cmd = tea.Batch(cmd, estimate)
+	}
+	return model, cmd
+}
+
+func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case folderEstimateMsg:
+		if req := m.estimate; req != nil && req == msg.request {
+			req.checked, req.result, req.err = msg.checked, msg.result, msg.err
+		}
 	case resourceTick:
 		return m, m.measureResources()
 	case resourceSample:

@@ -92,6 +92,19 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	}
 	dirs := []string{"episode-05", "episode-06", "episode-07"}
 	ctx := withEngine(context.Background(), sileroTTS)
+	tree, err := p.dubFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEstimate := func(reuse bool, want folderEstimate) {
+		t.Helper()
+		got, err := estimateFolders(ctx, root, tree, dirs, reuse, nil)
+		if err != nil || got != want {
+			t.Fatalf("прогноз %+v, ожидался %+v: %v", got, want, err)
+		}
+	}
+	checkEstimate(true, folderEstimate{copied: 3})
+	checkEstimate(false, folderEstimate{synth: 3})
 	stop := make(chan struct{})
 	var recorded []string
 	observe := func(e activity.Event) {
@@ -110,6 +123,8 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	if err := renderFolders(first, root, true, dirs...); !activity.Canceled(err) {
 		t.Fatalf("ожидалась остановка после первой реплики: %v", err)
 	}
+	checkEstimate(true, folderEstimate{resumed: 1, copied: 2})
+	checkEstimate(false, folderEstimate{synth: 3})
 	if err := renderFolders(activity.Observe(ctx, observe), root, true, dirs...); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +159,7 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	if err := os.Chtimes(file, newest, newest); err != nil {
 		t.Fatal(err)
 	}
+	checkEstimate(true, folderEstimate{kept: 1, copied: 2})
 	_, used, err := p.prepareFolderTake(ctx, target, &recorder{}, takes)
 	if err != nil || used != target.ID {
 		t.Fatal("у цели уже самый свежий WAV", used, err)
@@ -151,5 +167,19 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	_, used, err = p.prepareFolderTake(ctx, target, &recorder{}, nil)
 	if err != nil || used != "" {
 		t.Fatal("при принудительном синтезе нельзя брать готовый дубль", used, err)
+	}
+	for _, l := range p.Lines {
+		if err := os.Remove(p.file(p.Paths.Translate, l.ID+".wav")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Будущий дубль первой реплики сможет озвучить две следующие даже без WAV на диске.
+	checkEstimate(true, folderEstimate{synth: 1, copied: 2})
+	if err := os.Remove(p.file(p.Paths.Original, target.ID+".wav")); err != nil {
+		t.Fatal(err)
+	}
+	checkEstimate(true, folderEstimate{unavailable: 1, synth: 1, copied: 1})
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("предпросмотр создал выходной WAV", err)
 	}
 }
