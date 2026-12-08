@@ -8,12 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
 	"game-dubbing/internal/activity"
 	"game-dubbing/internal/models"
+	"game-dubbing/internal/platform"
 )
 
 var errNoSpeech = errors.New("Whisper не обнаружил реплику")
@@ -58,8 +58,7 @@ func (a *transcriber) recognize(ctx context.Context, wav, lang string) (string, 
 	err = models.RunInference(ctx, "Whisper", limit, func(call context.Context) error {
 		var runErr error
 		cmd := exec.CommandContext(call, a.binary, args...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		platform.CommandGroup(cmd, false)
 		cmd.WaitDelay = 2 * time.Second
 		out, runErr = cmd.CombinedOutput()
 		return runErr

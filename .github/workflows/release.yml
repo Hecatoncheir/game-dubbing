@@ -14,29 +14,14 @@ concurrency:
 
 jobs:
   build:
-    name: Сборка · ${{ matrix.asset }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            asset: game-dubbing
-            arch: amd64
-          - runner: macos-15
-            asset: game-dubbing-macos-arm64
-            arch: arm64
-          - runner: macos-15-intel
-            asset: game-dubbing-macos-x86_64
-            arch: amd64
-    runs-on: ${{ matrix.runner }}
+    name: Кросс-сборка для Linux, macOS и Windows
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
       CGO_ENABLED: '1'
-      GOARCH: ${{ matrix.arch }}
-      ASSET: ${{ matrix.asset }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,23 +30,34 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
-      - name: Проверить модули
-        run: go mod verify
-      - name: Проверить программу
-        if: runner.os == 'Linux'
+      - name: Установить инструменты сборки и звуковых тестов
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg rubberband-cli
+          python3 -m pip install --no-deps --only-binary=:all: --require-hashes --target "$RUNNER_TEMP/zig-tool" -r .github/zig-requirements.txt
+      - name: Проверить программу
+        run: |
+          go mod verify
           go vet ./...
           go test -count=1 ./...
-      - name: Собрать бинарник и проверить запуск
+      - name: Собрать три исполняемых файла
         run: |
           mkdir -p dist
-          go build -mod=readonly -trimpath -ldflags="-s -w" -o "dist/$ASSET" .
-          "./dist/$ASSET" --help
-          python3 .github/scripts/check-mcp.py "dist/$ASSET"
+          zig="$RUNNER_TEMP/zig-tool/ziglang/zig"
+          go build -mod=readonly -trimpath -ldflags="-s -w" -o dist/game-dubbing .
+          GOOS=darwin GOARCH=arm64 CC="$zig cc -target aarch64-macos" go build -mod=readonly -trimpath -ldflags="-s -w -linkmode=internal" -o dist/game-dubbing-macos-arm64 .
+          GOOS=windows GOARCH=amd64 CC="$zig cc -target x86_64-windows-gnu" go build -mod=readonly -trimpath -ldflags="-s -w" -o dist/game-dubbing-windows-x86_64.exe .
+      - name: Проверить форматы бинарников и запуск на Linux
+        run: |
+          file dist/game-dubbing | grep 'ELF 64-bit.*x86-64'
+          file dist/game-dubbing-macos-arm64 | grep 'Mach-O 64-bit.*arm64'
+          file dist/game-dubbing-windows-x86_64.exe | grep 'PE32+.*x86-64'
+          ./dist/game-dubbing --help
+          python3 .github/scripts/check-mcp.py dist/game-dubbing
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: game-dubbing-binaries
+          path: dist/
           if-no-files-found: error
           retention-days: 7
 
@@ -76,7 +72,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          merge-multiple: true
+          name: game-dubbing-binaries
       - name: Опубликовать все проверенные бинарники
         shell: bash
         env:
@@ -95,5 +91,6 @@ jobs:
               for asset in dist/*; do cmp "$asset" "published/${asset##*/}"; done
             fi
           else
-            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG"
+            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG" \
+              --notes 'Linux x86-64 — game-dubbing, macOS Apple Silicon — game-dubbing-macos-arm64, Windows x86-64 — game-dubbing-windows-x86_64.exe. Встроенный установщик моделей синтеза рассчитан на Linux x86-64.'
           fi

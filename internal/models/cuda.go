@@ -1,17 +1,9 @@
 package models
 
-/*
-#cgo linux LDFLAGS: -ldl
-#include <stdlib.h>
-#include <dlfcn.h>
-*/
-import "C"
-
 import (
 	"context"
-	"fmt"
+
 	"path/filepath"
-	"unsafe"
 )
 
 func cudaFile(name, hash string) artifact {
@@ -25,21 +17,6 @@ var cudaRuntime = bundle{
 		cudaFile("libonnxruntime_providers_cuda.so", "2b43d6c403f711c13a9403f54bd6c9682fed5dd652ca411a1d9c2ae28e264426"),
 		cudaFile("libonnxruntime_providers_shared.so", "556fcbdd79f47d11a4efd24d6927a2603848bd89e52d7fd8f05a6963b055f5c4"),
 	},
-}
-
-func libraryHandle(path string) unsafe.Pointer {
-	name := C.CString(path)
-	defer C.free(unsafe.Pointer(name))
-	return C.dlopen(name, C.RTLD_LAZY|C.RTLD_LOCAL)
-}
-
-func libraryAvailable(name string) bool {
-	handle := libraryHandle(name)
-	if handle == nil {
-		return false
-	}
-	C.dlclose(handle)
-	return true
 }
 
 func CUDAInstalled() bool {
@@ -63,18 +40,6 @@ func RuntimePath(ctx context.Context, root string) string {
 }
 
 const cudnnLib = "libcudnn.so.9"
-
-// Библиотека должна оставаться загруженной, пока работают сессии CUDA.
-func LoadCUDNN(root string) (func(), error) {
-	handle := libraryHandle(cudnnLib)
-	if handle == nil {
-		handle = libraryHandle(filepath.Join(root, "runtime-cuda", cudnnLib))
-	}
-	if handle == nil {
-		return nil, fmt.Errorf("%w: не удалось загрузить cuDNN 9 для CUDA 13", ErrDeviceUnavailable)
-	}
-	return func() { C.dlclose(handle) }, nil
-}
 
 func cudnnFile(name, hash string) artifact {
 	return artifact{"runtime-cuda/" + name, "nvidia/cudnn/lib/" + name, hash}

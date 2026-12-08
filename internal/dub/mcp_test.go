@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -85,11 +84,8 @@ func TestMCPJobLivenessAndStop(t *testing.T) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(filepath.Join(dir, "alive"))
+	f, err := createJobLease(filepath.Join(dir, "alive"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
 	if err = saveJSON(filepath.Join(dir, "status.json"), jobReport{Job: id, State: "running"}); err != nil {

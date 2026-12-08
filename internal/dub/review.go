@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"game-dubbing/internal/platform"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 const reviewSpeed = 1.5
@@ -81,11 +81,11 @@ func printReview(ctx context.Context, root string) error {
 }
 
 func openProfileLock(root string) (*os.File, error) {
-	f, err := os.Open(root)
+	f, err := platform.ProfileLockFile(root)
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = platform.TryLock(f); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("профиль занят: %w", err)
 	}

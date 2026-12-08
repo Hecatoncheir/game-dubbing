@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"game-dubbing/internal/activity"
@@ -174,14 +173,11 @@ func (a dubbingMCP) launch(game string, req jobRequest) (object, error) {
 			os.RemoveAll(dir)
 		}
 	}()
-	alive, err := os.OpenFile(filepath.Join(dir, "alive"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	alive, err := createJobLease(filepath.Join(dir, "alive"))
 	if err != nil {
 		return nil, err
 	}
 	defer alive.Close()
-	if err = syscall.Flock(int(alive.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
-	}
 	now := time.Now()
 	st := jobReport{Job: id, Game: game, Operation: req.Start.Operation, Folder: req.Start.Folder, ID: req.ID, State: "starting", Started: now, Updated: now}
 	if err = saveJSON(filepath.Join(dir, "request.json"), req); err != nil {
@@ -195,9 +191,7 @@ func (a dubbingMCP) launch(game string, req jobRequest) (object, error) {
 		return nil, err
 	}
 	cmd := exec.Command(exe, "mcp-worker", a.games, game, id)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.ExtraFiles = []*os.File{alive}
-	if err = cmd.Start(); err != nil {
+	if err = startJobProcess(cmd, alive); err != nil {
 		return nil, err
 	}
 	started = true
@@ -213,13 +207,11 @@ func jobState(dir string) (jobReport, error) {
 	if st.State != "starting" && st.State != "running" {
 		return st, nil
 	}
-	lock, err := os.Open(filepath.Join(dir, "alive"))
+	held, err := jobLeaseHeld(filepath.Join(dir, "alive"))
 	if err != nil {
 		return st, err
 	}
-	defer lock.Close()
-	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err == nil {
+	if !held {
 		// Процесс мог завершить запись результата между чтением JSON и захватом блокировки.
 		if err = readJSON(filepath.Join(dir, "status.json"), &st); err != nil {
 			return st, err
@@ -228,8 +220,6 @@ func jobState(dir string) (jobReport, error) {
 			st.State = "interrupted"
 			st.Error = "Рабочий процесс завершился до сохранения итога. Сохранённые реплики доступны для продолжения."
 		}
-	} else if !errors.Is(err, syscall.EWOULDBLOCK) {
-		return st, err
 	} else if _, err := os.Stat(filepath.Join(dir, "stop")); err == nil {
 		st.State = "stopping"
 	}
@@ -344,9 +334,9 @@ func runMCPWorker(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	alive := os.NewFile(3, "alive")
-	if alive == nil {
-		return errors.New("нет дескриптора задания")
+	alive, err := workerLease()
+	if err != nil {
+		return err
 	}
 	defer alive.Close()
 	fi, err := alive.Stat()
@@ -360,7 +350,6 @@ func runMCPWorker(ctx context.Context, args []string) error {
 	if !os.SameFile(fi, want) {
 		return errors.New("неверный дескриптор задания")
 	}
-	syscall.CloseOnExec(3)
 	var req jobRequest
 	var st jobReport
 	if err = readJSON(filepath.Join(dir, "request.json"), &req); err != nil {

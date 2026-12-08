@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
+
 	"time"
 )
 
@@ -78,15 +78,6 @@ func ramUsage(info string) capacity {
 		return capacity{}
 	}
 	return capacity{total - available, available, total}
-}
-
-func diskUsage(path string) capacity {
-	var fs syscall.Statfs_t
-	if syscall.Statfs(path, &fs) != nil || fs.Bfree > fs.Blocks {
-		return capacity{}
-	}
-	block := uint64(fs.Bsize)
-	return capacity{(fs.Blocks - fs.Bfree) * block, fs.Bavail * block, fs.Blocks * block}
 }
 
 func readValue(path string) string {

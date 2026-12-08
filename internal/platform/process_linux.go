@@ -1,7 +1,7 @@
-package models
+package platform
 
 import "syscall"
 
-func cosyProcessGroup() *syscall.SysProcAttr {
+func residentProcessGroup() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 }

@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/platform"
 )
 
 const qwenRoot = "qwen3-tts-0.6b"
@@ -116,8 +116,7 @@ func runModelCommand(ctx context.Context, output io.Writer, env []string, name s
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = output
 	cmd.Stderr = cmd.Stdout
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	platform.CommandGroup(cmd, false)
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 	if ctx.Err() != nil {

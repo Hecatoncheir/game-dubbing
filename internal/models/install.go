@@ -67,7 +67,7 @@ func lockModelInstall(ctx context.Context, root string) (*os.File, error) {
 		return nil, err
 	}
 	for {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = platform.TryLock(lock)
 		if err == nil {
 			return lock, nil
 		}

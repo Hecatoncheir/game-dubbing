@@ -8,9 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/platform"
 )
 
 const whisperRevision = "197887742188b0ca0368e350b6815e57a80e1375"
@@ -77,8 +77,7 @@ func buildWhisper(ctx context.Context, root, binary string) error {
 	for _, args := range steps {
 		cmd := exec.CommandContext(ctx, "cmake", args...)
 		// Make, Ninja и компиляторы должны завершиться до удаления каталога сборки.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		platform.CommandGroup(cmd, false)
 		cmd.Dir = dir
 		var log bytes.Buffer
 		cmd.Stdout = io.MultiWriter(activity.Stderr(ctx), &log)
