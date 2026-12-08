@@ -92,7 +92,7 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 	cmd := exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-u", "-c", cosyScript, "serve", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10))
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = activity.Stderr(ctx)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = cosyProcessGroup()
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()

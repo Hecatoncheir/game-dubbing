@@ -1,0 +1,99 @@
+name: Сборка релиза
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Сборка · ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: game-dubbing
+            arch: amd64
+          - runner: macos-15
+            asset: game-dubbing-macos-arm64
+            arch: arm64
+          - runner: macos-15-intel
+            asset: game-dubbing-macos-x86_64
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: '1'
+      GOARCH: ${{ matrix.arch }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: Проверить модули
+        run: go mod verify
+      - name: Проверить программу
+        if: runner.os == 'Linux'
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+      - name: Собрать бинарник и проверить запуск
+        run: |
+          mkdir -p dist
+          go build -mod=readonly -trimpath -ldflags="-s -w" -o "dist/$ASSET" .
+          "./dist/$ASSET" --help
+          python3 .github/scripts/check-mcp.py "dist/$ASSET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Опубликовать релиз
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Опубликовать все проверенные бинарники
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if existing=$(gh release view "$TAG" --json isDraft --jq '.isDraft'); then
+            if [[ "$existing" == true ]]; then
+              gh release upload "$TAG" dist/* --clobber
+              gh release edit "$TAG" --draft=false
+            else
+              # Повторный запуск уже опубликованного релиза проверяет его файлы.
+              gh release download "$TAG" --dir published
+              for asset in dist/*; do cmp "$asset" "published/${asset##*/}"; done
+            fi
+          else
+            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG"
+          fi

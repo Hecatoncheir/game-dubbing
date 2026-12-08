@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"game-dubbing/internal/platform"
 )
 
 // Веса CPU и CUDA общие. При повторном открытии меню внутри одного запуска
@@ -55,7 +55,7 @@ func installModelDir(ctx context.Context, dir string, build func(string) error) 
 	} else if !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
 		return err
 	}
-	return unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, unix.RENAME_EXCHANGE)
+	return platform.ExchangeDirs(tmp, dir)
 }
 
 func lockModelInstall(ctx context.Context, root string) (*os.File, error) {

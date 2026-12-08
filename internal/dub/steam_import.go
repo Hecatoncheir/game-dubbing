@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
+	"game-dubbing/internal/platform"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -366,7 +366,7 @@ func publishSteamEpisode(ctx context.Context, g steam.Game, p *profile, found, r
 	}
 	if fresh {
 		// Только полностью подготовленный профиль становится доступен для озвучки.
-		if err := unix.Renameat2(unix.AT_FDCWD, p.root, unix.AT_FDCWD, root, unix.RENAME_NOREPLACE); err != nil {
+		if err := platform.RenameNew(p.root, root); err != nil {
 			return err
 		}
 	}
