@@ -43,7 +43,7 @@ var cosyRequirements string
 
 type CosyRuntime struct {
 	root, env string
-	vox       bool
+	vox, fish bool
 	runner    *cosyWorker
 }
 
@@ -57,6 +57,9 @@ func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 }
 
 func (c *CosyRuntime) name() string {
+	if c.fish {
+		return "Fish Audio S2 Pro"
+	}
 	if c.vox {
 		return "VoxCPM2"
 	}
@@ -64,6 +67,12 @@ func (c *CosyRuntime) name() string {
 }
 
 func (c *CosyRuntime) script(train bool) string {
+	if c.fish {
+		if train {
+			return fishScript + "\n" + fishTrainScript
+		}
+		return fishScript
+	}
 	if !c.vox {
 		return cosyScript
 	}
@@ -74,8 +83,12 @@ func (c *CosyRuntime) script(train bool) string {
 }
 
 func (c *CosyRuntime) vars() []string {
-	if c.vox {
-		return []string{"PYTHONPATH=", "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "TOKENIZERS_PARALLELISM=false", "OMP_NUM_THREADS=3", "MKL_NUM_THREADS=3", "OPENBLAS_NUM_THREADS=2"}
+	if c.fish || c.vox {
+		source := ""
+		if c.fish {
+			source = filepath.Join(c.root, "source")
+		}
+		return []string{"PYTHONPATH=" + source, "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "TOKENIZERS_PARALLELISM=false", "OMP_NUM_THREADS=3", "MKL_NUM_THREADS=3", "OPENBLAS_NUM_THREADS=2"}
 	}
 	return []string{
 		"PYTHONPATH=" + filepath.Join(c.root, "source") + ":" + filepath.Join(c.root, "matcha"),
@@ -202,13 +215,16 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 	return c, nil
 }
 
-func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter string, budget uint64) error {
+func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter, transcript string, budget uint64) error {
 	// Вход энкодера CosyVoice ограничен 30 секундами и частотой от 16 кГц.
+	if c.fish {
+		return c.request(ctx, budget, cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript})
+	}
 	ref := filepath.Join(filepath.Dir(output), "reference.wav")
 	if err := modelCommand(ctx, nil, "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", reference, "-t", "29.9", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref); err != nil {
 		return err
 	}
-	return c.request(ctx, budget, cosyRequest{ref, text, output, adapter})
+	return c.request(ctx, budget, cosyRequest{Reference: ref, Text: text, Output: output, Adapter: adapter})
 }
 
 func (c *CosyRuntime) Train(ctx context.Context, manifest, output string, budget uint64) error {

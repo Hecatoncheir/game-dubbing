@@ -314,6 +314,10 @@ func ttsRequirements(ctx context.Context) environment {
 	engine := engineFrom(ctx)
 	status := models.CosyStatus
 	id, label := "cosy", engine.String()
+	if engine == fishS2 {
+		status = models.FishStatus
+		id = "fish-s2-pro"
+	}
 	if engine == voxCPM {
 		status = models.VoxStatus
 		id = "voxcpm2"
@@ -356,6 +360,9 @@ func ttsRequirements(ctx context.Context) environment {
 	if install != 0 {
 		e = append(e, requirement{"uv · установка библиотек " + label, install, onPath("uv"), "uv"})
 	}
+	if install != 0 && engine == fishS2 {
+		e = append(e, requirement{"tar · распаковка Fish S2 Pro", install, onPath("tar"), "tar"})
+	}
 	if install != 0 && engine == cosyVoice {
 		e = append(e,
 			requirement{"Компилятор C++ для библиотек CosyVoice", install, onPath("c++"), "gcc"},
@@ -384,7 +391,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var dns, vox, voxTrainer bool
+	var dns, vox, voxTrainer, fish, fishTrainer bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
 		switch c.fix {
@@ -396,6 +403,10 @@ func installPlan(missing environment) ([]installStep, error) {
 			silero = true
 		case "openvoice":
 			openvoice = true
+		case "fish-s2-pro":
+			fish = true
+		case "fish-s2-pro-trainer":
+			fishTrainer = true
 		case "voxcpm2":
 			vox = true
 		case "voxcpm2-trainer":
@@ -442,6 +453,18 @@ func installPlan(missing environment) ([]installStep, error) {
 	if openvoice {
 		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})
 		encoder = false
+	}
+	if fish {
+		steps = append(steps, installStep{"Подготовить Fish S2 Pro для озвучки", func(ctx context.Context) error { _, err := models.PrepareFish(ctx); return err }})
+	}
+	if fishTrainer {
+		steps = append(steps, installStep{"Подготовить Fish S2 Pro для GPU и LoRA", func(ctx context.Context) error {
+			if models.TrainingGPU(ctx) {
+				ctx = models.WithDevice(ctx, models.GPU)
+			}
+			_, err := models.PrepareFish(ctx)
+			return err
+		}})
 	}
 	if vox {
 		steps = append(steps, installStep{"Подготовить VoxCPM2 для озвучки", func(ctx context.Context) error { _, err := models.PrepareVox(ctx); return err }})

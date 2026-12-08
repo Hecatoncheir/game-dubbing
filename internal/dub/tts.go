@@ -20,11 +20,14 @@ const (
 	qwenTTS
 	sileroTTS
 	voxCPM
+	fishS2
 	engineCount
 )
 
 func (e ttsEngine) String() string {
 	switch e {
+	case fishS2:
+		return "Fish Audio S2 Pro"
 	case voxCPM:
 		return "VoxCPM2"
 	case qwenTTS:
@@ -35,9 +38,12 @@ func (e ttsEngine) String() string {
 	return "CosyVoice 3"
 }
 
-func (e ttsEngine) curatedLoRA() bool { return e == cosyVoice || e == voxCPM }
+func (e ttsEngine) curatedLoRA() bool { return e == cosyVoice || e == voxCPM || e == fishS2 }
 
 func (e ttsEngine) prepare(ctx context.Context) (*models.CosyRuntime, error) {
+	if e == fishS2 {
+		return models.PrepareFish(ctx)
+	}
 	if e == voxCPM {
 		return models.PrepareVox(ctx)
 	}
@@ -60,7 +66,7 @@ func withEngine(ctx context.Context, e ttsEngine) context.Context {
 func engineFrom(ctx context.Context) ttsEngine {
 	engine, ok := ctx.Value(engineKey{}).(ttsEngine)
 	if !ok {
-		return voxCPM
+		return fishS2
 	}
 	return engine
 }
@@ -90,7 +96,7 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 		return qwenPrompt(text)
 	case sileroTTS:
 		return sileroPrompt(text)
-	case voxCPM:
+	case voxCPM, fishS2:
 		return cosyPrompt(text)
 	default:
 		return cosyBreathing(cosyPrompt(text), subtitle)
@@ -143,12 +149,42 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 		activity.Printf(ctx, "VoxCPM2 · инструкция по подаче · %s\n", direction)
 		prompt = "(" + direction + ")" + prompt
 	}
+	transcript := ""
+	if engine == fishS2 {
+		reference = o.reference
+		transcript = strings.TrimSpace(o.english)
+		if transcript == "" && l.ID != "" {
+			var err error
+			transcript, err = p.sourceText(l.ID)
+			if err != nil {
+				return "", err
+			}
+		}
+		if strings.TrimSpace(transcript) == "" {
+			var asr transcriber
+			lang := p.SourceLanguage
+			if lang == "" {
+				lang = "auto"
+			}
+			var err error
+			transcript, err = asr.recognize(ctx, reference, lang)
+			if err != nil {
+				return "", fmt.Errorf("расшифровка образца Fish: %w", err)
+			}
+		}
+		o.english = transcript
+		direction, err := p.savedDirection(ctx, l.ID, prompt, o, fishS2)
+		if err != nil {
+			return "", err
+		}
+		prompt = fishPrompt(prompt, direction)
+	}
 	if o.enginePrompt != nil {
 		*o.enginePrompt = prompt
 	}
 	activity.Printf(ctx, "%s · %s · %s · текст для синтеза: «%s»\n", engine, character, mode, prompt)
 	out := filepath.Join(dir, "synth.wav")
-	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter)
+	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter, transcript)
 }
 
 func (p *profile) closeCosy() {
@@ -165,23 +201,28 @@ func (p *profile) releaseCosy() {
 	}
 }
 
-func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter string) error {
+func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter, transcript string) error {
 	if recovering, _ := ctx.Value(ramRecoveryKey{}).(bool); recovering && !p.cosy.Loaded() {
 		if voices, ok := ctx.Value(chatVoicesKey{}).(chatVoices); ok && voices.speech != nil {
 			voices.speech.close()
 		}
 	}
 	return p.onCosyDevice(ctx, func(ctx context.Context) error {
-		return p.recordCosy(ctx, reference, text, out, adapter)
+		return p.recordCosy(ctx, reference, text, out, adapter, transcript)
 	})
 }
 
-func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter string) error {
+func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter, transcript string) error {
 	minimum := uint64(4096 * mib)
 	if p.cosy.Loaded() {
 		minimum = 512 * mib
 	} else if err := waitForSpeechRAM(ctx, 7*1024*mib); err != nil {
 		return err
+	}
+	if engineFrom(ctx) == fishS2 && !p.cosy.Loaded() {
+		if err := checkFishStartupRAM(ctx); err != nil {
+			return err
+		}
 	}
 	g, _ := ctx.Value(vramKey{}).(*vramGuard)
 	if g != nil {
@@ -197,7 +238,7 @@ func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter 
 			return err
 		}
 	}
-	err = p.cosy.Synthesize(ctx, reference, text, out, adapter, budget)
+	err = p.cosy.Synthesize(ctx, reference, text, out, adapter, transcript, budget)
 	if err == nil && g != nil && p.cosyGuard == nil {
 		g.evictCosy = p.closeCosy
 	}

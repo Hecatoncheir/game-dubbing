@@ -121,3 +121,16 @@ func TestRAMRecoveryPreservesQuitAndIndependentErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFishStartupRAMRespectsDesktopReserve(t *testing.T) {
+	t.Setenv(ramReserveEnv, "4096")
+	info := enoughRAM
+	ctx := context.WithValue(context.Background(), chatRAMKey{}, &chatRAM{read: func() string { return info }})
+	if err := checkFishStartupRAM(ctx); !errors.Is(err, errLowRAM) {
+		t.Fatalf("ожидалась пауза до загрузки модели: %v", err)
+	}
+	info = "MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n"
+	if err := checkFishStartupRAM(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

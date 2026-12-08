@@ -20,6 +20,9 @@ const maxCosyClips = 800
 const cosyCorpusRecipe = "cosyvoice3-2512-curated-r8-a16-v1"
 
 func (e ttsEngine) corpusRecipe() string {
+	if e == fishS2 {
+		return "fish-s2-pro-fast-ar-r8-a16-v1"
+	}
 	if e == voxCPM {
 		return "voxcpm2-2.0.3-curated-r8-a16-v1"
 	}

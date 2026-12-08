@@ -31,6 +31,10 @@ func (p *profile) directionFile(id, key string) (string, error) {
 }
 
 func (p *profile) savedVoxDirection(ctx context.Context, id, spoken string, o options) (string, error) {
+	return p.savedDirection(ctx, id, spoken, o, voxCPM)
+}
+
+func (p *profile) savedDirection(ctx context.Context, id, spoken string, o options, engine ttsEngine) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -39,12 +43,18 @@ func (p *profile) savedVoxDirection(ctx context.Context, id, spoken string, o op
 		return "", err
 	}
 	key := signature(voxDirectionVersion, audio, spoken, o.subtitle, o.forceWhisper, o.noIntonation)
+	if engine == fishS2 {
+		if o.noIntonation {
+			return "", nil
+		}
+		key = "fish-" + signature("fish-direction-v1", audio, spoken, o.subtitle, o.english, o.forceWhisper)
+	}
 	path, cacheErr := p.directionFile(id, key)
 	if cacheErr == nil {
 		var saved string
 		saved, cacheErr = readTextFile(path)
 		if cacheErr == nil && saved != "" {
-			activity.Printf(ctx, "VoxCPM2 · инструкция прочитана из %s\n", path)
+			activity.Printf(ctx, "%s · инструкция прочитана из %s\n", engine, path)
 			return saved, nil
 		}
 		if errors.Is(cacheErr, os.ErrNotExist) {
@@ -55,7 +65,12 @@ func (p *profile) savedVoxDirection(ctx context.Context, id, spoken string, o op
 	if err != nil {
 		return "", err
 	}
-	direction := voxDirection(track, o)
+	var direction string
+	if engine == fishS2 {
+		direction = fishDirection(track, o)
+	} else {
+		direction = voxDirection(track, o)
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -63,9 +78,9 @@ func (p *profile) savedVoxDirection(ctx context.Context, id, spoken string, o op
 		cacheErr = atomicWrite(path, []byte(direction+"\n"))
 	}
 	if cacheErr != nil {
-		activity.Printf(ctx, "VoxCPM2 · инструкция доступна только для текущего дубля · %v\n", cacheErr)
+		activity.Printf(ctx, "%s · инструкция доступна только для текущего дубля · %v\n", engine, cacheErr)
 	} else {
-		activity.Printf(ctx, "VoxCPM2 · инструкция сохранена в %s\n", path)
+		activity.Printf(ctx, "%s · инструкция сохранена в %s\n", engine, path)
 	}
 	return direction, nil
 }
@@ -98,4 +113,38 @@ func voxDirection(track []voiceFrame, o options) string {
 		}
 	}
 	return strings.Join(cues, " ")
+}
+
+func fishDirection(track []voiceFrame, o options) string {
+	cues := make([]string, 0, 2)
+	switch {
+	case o.forceWhisper || detectDelivery(track) == whisperedSpeech:
+		cues = append(cues, "[whisper]")
+	case len(track) > 0 && float64(len(strings.Fields(o.english))*contourRate)/float64(len(track)) >= 3.5:
+		cues = append(cues, "[quick and conversational]")
+	case strings.HasSuffix(strings.TrimSpace(o.text), "?"):
+		cues = append(cues, "[questioning]")
+	default:
+		cues = append(cues, "[conversational]")
+	}
+	for _, remark := range subtitleDirection.FindAllString(o.subtitle, -1) {
+		switch cosyBreathTag(remark) {
+		case "[sigh]":
+			return strings.Join(append(cues, "[sigh]"), " ")
+		case "[breath]":
+			return strings.Join(append(cues, "[inhale]"), " ")
+		}
+	}
+	return strings.Join(cues, " ")
+}
+
+func fishPrompt(text, direction string) string {
+	direction = strings.TrimSpace(direction)
+	if direction == "" {
+		return text
+	}
+	if !strings.HasPrefix(direction, "[") {
+		direction = "[" + direction + "]"
+	}
+	return direction + " " + text
 }

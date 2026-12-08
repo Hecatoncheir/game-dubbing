@@ -1,0 +1,16 @@
+torch==2.8.0
+torchaudio==2.8.0
+transformers==4.57.3
+accelerate>=1.10,<2
+bitsandbytes>=0.48,<0.50; platform_system == "Linux"
+descript-audio-codec==1.0.0
+hydra-core==1.3.2
+loralib==0.1.2
+loguru
+einx==0.2.2
+einops
+soundfile
+scipy
+onnxruntime>=1.20,<2
+safetensors
+click

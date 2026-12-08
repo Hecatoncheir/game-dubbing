@@ -112,3 +112,15 @@ func TestVoxDirectionMovesEditedFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestFishDirectionUsesOriginalAndPreservesCues(t *testing.T) {
+	o := options{english: "Come on, let's go!", text: "Пойдём!", subtitle: "(вздох) Пойдём!"}
+	track := make([]voiceFrame, contourRate)
+	if got := fishDirection(track, o); got != "[quick and conversational] [sigh]" {
+		t.Fatal(got)
+	}
+	o.forceWhisper = true
+	if got := fishPrompt(o.text, fishDirection(track, o)); got != "[whisper] [sigh] Пойдём!" {
+		t.Fatal(got)
+	}
+}

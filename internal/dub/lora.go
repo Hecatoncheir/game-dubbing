@@ -347,6 +347,9 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 
 func (p *profile) adapterDir(name string) string {
 	dir := p.file(p.Paths.Characters, name)
+	if p.engine == fishS2 {
+		return filepath.Join(dir, "fish-s2-pro")
+	}
 	if p.engine == voxCPM {
 		return filepath.Join(dir, "voxcpm2")
 	}
@@ -455,6 +458,11 @@ func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp, pre
 	}
 	if models.TrainingGPU(ctx) {
 		ctx = models.WithDevice(ctx, models.GPU)
+	}
+	if p.engine == fishS2 {
+		if err := checkFishStartupRAM(ctx); err != nil {
+			return "", err
+		}
 	}
 	var run func(context.Context, string, string, uint64) error
 	output := filepath.Join(tmp, "adapter.gguf")

@@ -38,10 +38,11 @@ func TrackCosyPID(ctx context.Context, pid *atomic.Int64) context.Context {
 }
 
 type cosyRequest struct {
-	Reference string `json:"reference"`
-	Text      string `json:"text"`
-	Output    string `json:"output"`
-	Adapter   string `json:"adapter"`
+	Transcript string `json:"transcript,omitempty"`
+	Reference  string `json:"reference"`
+	Text       string `json:"text"`
+	Output     string `json:"output"`
+	Adapter    string `json:"adapter"`
 }
 
 func (c *CosyRuntime) Loaded() bool { return c != nil && c.runner != nil }

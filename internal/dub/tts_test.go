@@ -18,7 +18,8 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		tts    ttsEngine
 		device models.Device
 	}{
-		{nil, voxCPM, models.CosyAuto},
+		{nil, fishS2, models.CosyAuto},
+		{[]string{"--tts=fish-s2-pro"}, fishS2, models.CosyAuto},
 		{[]string{"--tts=voxcpm2"}, voxCPM, models.CosyAuto},
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
 		{[]string{"--tts=qwen3-tts"}, qwenTTS, models.Hybrid},
@@ -37,12 +38,12 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		}
 	}
 	m := dashboard{ctx: ctx, engine: engineFrom(ctx), startupPrompt: true}
-	lib := library{env: environment{{"VoxCPM2", speech, false, "voxcpm2"}}}
-	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "VoxCPM2") {
+	lib := library{env: environment{{"Fish S2 Pro", speech, false, "fish-s2-pro"}}}
+	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Fish S2 Pro") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM} {
+	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2} {
 		m.loading = false
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
 		if cmd == nil || engineFrom(m.selection()) != want {
@@ -56,7 +57,7 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 	ctx := context.Background()
 	state := lineState{Input: "text", Audio: "wav"}
 	var firstKey string
-	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, qwenTTS, cosyVoice, voxCPM} {
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, fishS2, qwenTTS, cosyVoice, voxCPM, fishS2} {
 		selected := withEngine(ctx, engine)
 		if err := p.indexCorpora(selected); err != nil {
 			t.Fatal(err)
@@ -70,6 +71,9 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 			}
 		} else {
 			subdir := "cosyvoice3"
+			if engine == fishS2 {
+				subdir = "fish-s2-pro"
+			}
 			if engine == voxCPM {
 				subdir = "voxcpm2"
 			}

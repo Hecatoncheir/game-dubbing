@@ -220,7 +220,7 @@ func finishDelivery(ctx context.Context, fitted string, o options, dir string) (
 	}
 	// Если модель уже произнесла реплику шёпотом, сохраняем её естественный тембр.
 	naturalWhisper := false
-	if mode == whisperedSpeech && engineFrom(ctx) == voxCPM {
+	if mode == whisperedSpeech && (engineFrom(ctx) == voxCPM || engineFrom(ctx) == fishS2) {
 		track, err := voiceContour(ctx, fitted, true)
 		if err != nil {
 			return "", err

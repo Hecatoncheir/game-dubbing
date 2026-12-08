@@ -71,6 +71,30 @@ func measuredRAM(info string) (capacity, uint64, error) {
 	return m, reserve, err
 }
 
+// Холодная загрузка кодека и весов Fish требует запаса до первого замера
+// работающего синтезатора. Заполненный файловый кеш учтён в MemAvailable.
+func checkFishStartupRAM(ctx context.Context) error {
+	guard, ok := ctx.Value(chatRAMKey{}).(*chatRAM)
+	if !ok {
+		return nil
+	}
+	m, reserve, err := measuredRAM(guard.read())
+	if err != nil {
+		return err
+	}
+	need := uint64(8 * 1024 * mib)
+	if models.DeviceFrom(ctx).Speech() == models.CPU {
+		need = 10 * 1024 * mib
+	}
+	if m.total < reserve+need {
+		return fmt.Errorf("%w: для холодной загрузки Fish S2 Pro с резервом рабочего стола требуется %s, установлено %s", errRAM, readableSize(reserve+need), readableSize(m.total))
+	}
+	if m.available < reserve+need {
+		return fmt.Errorf("%w: загрузка Fish S2 Pro требует %s сверх резерва рабочего стола %s, доступно %s", errLowRAM, readableSize(need), readableSize(reserve), readableSize(m.available))
+	}
+	return nil
+}
+
 func checkRAM(ctx context.Context, info string, record bool) error {
 	m, reserve, err := measuredRAM(info)
 	if err != nil {

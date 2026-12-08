@@ -852,7 +852,7 @@ func (p *profile) importMissingSubtitles(ctx context.Context, steam string) (boo
 
 func improveGame(ctx context.Context, root, name string) error {
 	if !engineFrom(ctx).curatedLoRA() {
-		return errors.New("улучшение LoRA доступно для VoxCPM2 и CosyVoice 3")
+		return errors.New("улучшение LoRA доступно для Fish S2 Pro, VoxCPM2 и CosyVoice 3")
 	}
 	return withRAM(ctx, func(ctx context.Context) error {
 		lock, err := openProfileLock(root)

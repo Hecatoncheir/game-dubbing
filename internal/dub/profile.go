@@ -201,6 +201,7 @@ func (p *profile) validate(stage string) error {
 	for name := range p.Characters {
 		voiceFiles[path.Join(name, "state.json")] = true
 		voiceFiles[path.Join(name, "voxcpm2")] = true
+		voiceFiles[path.Join(name, "fish-s2-pro")] = true
 		voiceFiles[path.Join(name, "cosyvoice3")] = true
 	}
 	for name, c := range p.Characters {
