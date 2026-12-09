@@ -178,6 +178,18 @@ func (m *dashboard) pageLines() []string {
 		return m.startup.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	switch m.page {
+	case enginePage:
+		return listPage([]string{paint(accent, "Движок озвучки")}, len(engineChoices), m.engineIndex, m.bodyWidth(), m.bodyHeight(), func(i int) string {
+			e := engineChoices[i]
+			name := fmt.Sprintf("%d. %s", i+1, e)
+			if e == omniVoice {
+				name += " + LoRA"
+			}
+			if e == m.engine {
+				name += "  ✓"
+			}
+			return name
+		})
 	case preparePage:
 		return m.steamLines()
 	case upgradePage:
@@ -324,6 +336,11 @@ func (m *dashboard) View() string {
 		}
 	}
 	switch m.page {
+	case enginePage:
+		keys = fmt.Sprintf("↑↓ или j/k · Enter выбрать · 1–%d сразу · Esc назад", len(engineChoices))
+		if w < 62 {
+			keys = "↑↓ · Enter · цифра · Esc"
+		}
 	case preparePage:
 		keys = "↑↓ игра · Enter выбрать · R обновить · Esc назад"
 	case upgradePage:

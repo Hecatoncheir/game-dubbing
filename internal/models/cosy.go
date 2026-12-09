@@ -42,10 +42,10 @@ var cosyScript string
 var cosyRequirements string
 
 type CosyRuntime struct {
-	root, env   string
-	vox, fish   bool
-	speroSource string
-	runner      *cosyWorker
+	root, env       string
+	vox, fish, omni bool
+	speroSource     string
+	runner          *cosyWorker
 }
 
 func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
@@ -58,6 +58,9 @@ func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 }
 
 func (c *CosyRuntime) name() string {
+	if c.omni {
+		return "OmniVoice"
+	}
 	if c.speroSource != "" {
 		return "Spero-1"
 	}
@@ -71,6 +74,12 @@ func (c *CosyRuntime) name() string {
 }
 
 func (c *CosyRuntime) script(train bool) string {
+	if c.omni {
+		if train {
+			return omniScript + "\n" + omniTrainScript
+		}
+		return omniScript
+	}
 	if c.speroSource != "" {
 		if train {
 			return speroScript + "\n" + speroTrainScript
@@ -97,7 +106,7 @@ func (c *CosyRuntime) vars() []string {
 	switch {
 	case c.speroSource != "":
 		source = strings.Join([]string{c.speroSource, filepath.Join(c.speroSource, "finetuning")}, string(os.PathListSeparator))
-	case c.vox:
+	case c.vox || c.omni:
 		source = ""
 	case !c.fish:
 		source += string(os.PathListSeparator) + filepath.Join(c.root, "matcha")
@@ -232,7 +241,7 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 
 func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter, transcript, voice string, budget uint64) error {
 	// Вход энкодера CosyVoice ограничен 30 секундами и частотой от 16 кГц.
-	if c.fish || c.speroSource != "" {
+	if c.fish || c.omni || c.speroSource != "" {
 		return c.request(ctx, budget, cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript, Voice: voice})
 	}
 	ref := filepath.Join(filepath.Dir(output), "reference.wav")

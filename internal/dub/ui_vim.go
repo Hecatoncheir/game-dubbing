@@ -13,7 +13,7 @@ var vimHelp = []string{
 	"h / l, ← / →      Назад / открыть выбранный пункт",
 	"gg / G            Начало / конец списка",
 	"Ctrl+D / Ctrl+U   На пол-экрана вниз / вверх",
-	"T                 Движок озвучки: Spero-1, Fish S2 Pro, VoxCPM2, CosyVoice 3, Qwen3-TTS или Silero + OpenVoice",
+	"T                 Открыть список движков озвучки. Enter или цифра выбирает движок",
 	"D                 Выбрать устройство озвучки в меню игры, этапов или окружения",
 	"M                 Показать или скрыть ресурсы",
 	"Enter             Открыть или подтвердить действие",
@@ -42,6 +42,8 @@ func (m *dashboard) listCursor() (*int, int) {
 		return &m.resourceScroll, max(0, len(m.resourceDetails())-m.bodyHeight())
 	}
 	switch m.page {
+	case enginePage:
+		return &m.engineIndex, len(engineChoices) - 1
 	case gamesPage:
 		return &m.game, m.prepareIndex()
 	case preparePage:

@@ -3,8 +3,6 @@ package models
 import (
 	"context"
 	_ "embed"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -40,97 +38,16 @@ func voxPaths(ctx context.Context) (*CosyRuntime, error) {
 	return &CosyRuntime{root: root, env: filepath.Join(root, "env-v1-"+strings.ToLower(DeviceFrom(ctx).Speech().String())), vox: true}, nil
 }
 
-func (c *CosyRuntime) voxEnvReady(ctx context.Context) bool {
-	marker, err := os.ReadFile(filepath.Join(c.env, "ready"))
-	if err != nil || string(marker) != voxRequirements+voxPackage {
-		return false
-	}
-	return exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-I", "-c", "import importlib.util as u,sys; sys.exit(not all(u.find_spec(n) for n in ('torch','torchaudio','voxcpm','onnxruntime','transformers','pydantic','accelerate','librosa','soundfile')))").Run() == nil
+var voxPython = speechPackage{
+	repo:         "openbmb/VoxCPM2",
+	revision:     voxRevision,
+	requirements: voxRequirements,
+	distribution: voxPackage,
+	imports:      voxImports,
+	modules:      "torch torchaudio voxcpm onnxruntime transformers pydantic accelerate librosa soundfile",
+	weights:      voxWeights,
+	paths:        voxPaths,
 }
 
-func VoxStatus(ctx context.Context) (bool, bool) {
-	c, err := voxPaths(ctx)
-	if err != nil {
-		return false, false
-	}
-	ready := c.voxEnvReady(ctx)
-	for _, a := range voxWeights {
-		if !modelWeightReady(ctx, filepath.Join(c.root, "weights", a.name), a.hash) {
-			return ready, false
-		}
-	}
-	return ready, true
-}
-
-func (c *CosyRuntime) installVoxEnv(ctx context.Context) error {
-	if c.voxEnvReady(ctx) {
-		return nil
-	}
-	return installModelDir(ctx, c.env, func(tmp string) error {
-		if err := modelCommand(ctx, nil, "uv", "venv", "--relocatable", "--python", "3.12", tmp); err != nil {
-			return err
-		}
-		py := filepath.Join(tmp, "bin/python")
-		req := filepath.Join(tmp, "requirements.txt")
-		if err := os.WriteFile(req, []byte(voxRequirements), 0600); err != nil {
-			return err
-		}
-		backend := "cpu"
-		if DeviceFrom(ctx).Speech() == GPU {
-			backend = "cu128"
-		}
-		if err := modelCommand(ctx, nil, "uv", "pip", "install", "--python", py, "--torch-backend", backend, "-r", req); err != nil {
-			return err
-		}
-		// Для локального синтеза и обучения веб-интерфейс и шумоподавитель не нужны.
-		if err := modelCommand(ctx, nil, "uv", "pip", "install", "--python", py, "--no-deps", voxPackage); err != nil {
-			return err
-		}
-		if err := modelCommand(ctx, c.vars(), py, "-c", voxImports); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(tmp, "ready"), []byte(voxRequirements+voxPackage), 0600)
-	})
-}
-
-func PrepareVox(ctx context.Context) (*CosyRuntime, error) {
-	c, err := voxPaths(ctx)
-	if err != nil {
-		return nil, err
-	}
-	lock, err := lockModelInstall(ctx, c.root)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	if err := c.installVoxEnv(ctx); err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(c.root, "weights")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, err
-	}
-	hub := os.Getenv("HF_HUB_CACHE")
-	if hub == "" {
-		home := os.Getenv("HF_HOME")
-		if home == "" {
-			cache, _ := os.UserCacheDir()
-			home = filepath.Join(cache, "huggingface")
-		}
-		hub = filepath.Join(home, "hub")
-	}
-	snapshot := filepath.Join(hub, "models--openbmb--VoxCPM2", "snapshots", voxRevision)
-	for _, a := range voxWeights {
-		path := filepath.Join(dir, a.name)
-		if modelWeightReady(ctx, path, a.hash) {
-			continue
-		}
-		if original, err := filepath.EvalSymlinks(filepath.Join(snapshot, a.name)); err == nil && modelWeightReady(ctx, original, a.hash) && os.Link(original, path) == nil {
-			continue
-		}
-		if err := prepare(ctx, dir, bundle{"https://huggingface.co/openbmb/VoxCPM2/resolve/" + voxRevision + "/" + a.name, []artifact{{a.name, "", a.hash}}}); err != nil {
-			return nil, err
-		}
-	}
-	return c, nil
-}
+func VoxStatus(ctx context.Context) (bool, bool)           { return voxPython.status(ctx) }
+func PrepareVox(ctx context.Context) (*CosyRuntime, error) { return voxPython.prepare(ctx) }

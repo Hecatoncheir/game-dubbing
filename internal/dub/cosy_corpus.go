@@ -20,6 +20,9 @@ const maxCosyClips = 120
 const cosyCorpusRecipe = "cosyvoice3-2512-curated-r8-a16-v1"
 
 func (e ttsEngine) corpusRecipe() string {
+	if e == omniVoice {
+		return "omnivoice-3fc979d1-attn-r8-a16-v1"
+	}
 	if e == spero {
 		return "spero1-qwen17-stock-r8-a16-v1"
 	}
@@ -412,7 +415,7 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 	keep := func(reason string) (adapterState, error) {
 		activity.Printf(ctx, "%s · %s · прошли отбор %d\n", name, reason, len(rows))
 		if active.AdapterSHA == "" {
-			if p.engine == spero {
+			if p.engine == spero || p.engine == omniVoice {
 				return p.saveCosyCheck(ctx, name, s, c.key, reason)
 			}
 			return s, saveJSON(filepath.Join(dir, "state.json"), s)
@@ -431,7 +434,7 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 		if err := runAudioTool(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", p.file(p.Paths.Original, r.ID+".wav"), "-map", "0:a:0", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", audio); err != nil {
 			return active, err
 		}
-		manifest = append(manifest, trainingRow{audio, r.Text, r.Seconds, r.Validation})
+		manifest = append(manifest, trainingRow{Audio: audio, Text: r.Text, Seconds: r.Seconds, Validation: r.Validation, Language: p.SourceLanguage})
 	}
 	activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s · %d реплик", p.engine, name, len(rows)))
 	path, err := p.trainAdapter(ctx, name, manifest, tmp, oldFile)
@@ -442,10 +445,13 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 	if err = readJSON(path+".scores.json", &report.Scores); err != nil {
 		return active, err
 	}
-	if active.AdapterSHA != "" || p.engine == spero {
+	if active.AdapterSHA != "" || p.engine == spero || p.engine == omniVoice {
 		baseline := "действующая LoRA"
 		if active.AdapterSHA == "" {
-			baseline = "штатная LoRA Spero-1"
+			baseline = "озвучка по образцу"
+			if p.engine == spero {
+				baseline = "штатная LoRA Spero-1"
+			}
 		}
 		if report.Scores.Baseline == nil {
 			return active, fmt.Errorf("отсутствует контрольная оценка для сравнения (%s)", baseline)

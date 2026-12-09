@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"game-dubbing/internal/activity"
@@ -92,22 +93,18 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 		}
 		switch key {
 		case "--tts":
-			switch strings.ToLower(value) {
-			case "silero":
-				ctx = withEngine(ctx, sileroTTS)
-			case "spero-1", "spero":
-				ctx = withEngine(ctx, spero)
-			case "fish-s2-pro", "fish":
-				ctx = withEngine(ctx, fishS2)
-			case "voxcpm2":
-				ctx = withEngine(ctx, voxCPM)
-			case "cosyvoice3":
-				ctx = withEngine(ctx, cosyVoice)
-			case "qwen3-tts":
-				ctx = withEngine(ctx, qwenTTS)
-			default:
-				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите spero-1, fish-s2-pro, voxcpm2, silero, cosyvoice3 или qwen3-tts", value)
+			id := strings.ToLower(value)
+			switch id {
+			case "fish":
+				id = fishS2.id()
+			case "spero":
+				id = spero.id()
 			}
+			idx := slices.IndexFunc(engineChoices[:], func(e ttsEngine) bool { return e.id() == id })
+			if idx < 0 {
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите fish-s2-pro, omnivoice, spero-1, voxcpm2, cosyvoice3, qwen3-tts или silero", value)
+			}
+			ctx = withEngine(ctx, engineChoices[idx])
 		case "--device":
 			switch strings.ToLower(value) {
 			case "cosy-auto":
@@ -125,7 +122,7 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 	}
 	ctx = models.WithDefaultDevice(ctx, engineFrom(ctx).defaultDevice())
 	if models.DeviceFrom(ctx) == models.CosyAuto && !engineFrom(ctx).curatedLoRA() {
-		return ctx, nil, errors.New("режим cosy-auto доступен для Spero-1, Fish S2 Pro, VoxCPM2 и CosyVoice 3")
+		return ctx, nil, errors.New("режим cosy-auto доступен для OmniVoice, Spero-1, Fish S2 Pro, VoxCPM2 и CosyVoice 3")
 	}
 	return ctx, args, nil
 }

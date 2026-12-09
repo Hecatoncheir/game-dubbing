@@ -55,6 +55,7 @@ type trainingRow struct {
 	Text       string  `json:"text"`
 	Seconds    float64 `json:"seconds"`
 	Validation bool    `json:"validation,omitempty"`
+	Language   string  `json:"language,omitempty"`
 }
 
 func enoughClips(count int, seconds float64) bool { return count >= minClips && seconds >= minSeconds }
@@ -352,17 +353,8 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 
 func (p *profile) adapterDir(name string) string {
 	dir := p.file(p.Paths.Characters, name)
-	if p.engine == spero {
-		return filepath.Join(dir, "spero-1")
-	}
-	if p.engine == fishS2 {
-		return filepath.Join(dir, "fish-s2-pro")
-	}
-	if p.engine == voxCPM {
-		return filepath.Join(dir, "voxcpm2")
-	}
-	if p.engine == cosyVoice {
-		return filepath.Join(dir, "cosyvoice3")
+	if p.engine.curatedLoRA() {
+		return filepath.Join(dir, p.engine.id())
 	}
 	return dir
 }
@@ -388,9 +380,9 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 		return adapterState{}, nil
 	}
 	if s.AdapterSHA == "" {
-		// У проверенного Spero-корпуса записей может быть достаточно, даже если
-		// персональная LoRA уступила штатному голосу на контрольных записях.
-		if p.engine == spero && s.Check != nil && s.Check.Input == s.Input && s.Check.Weights == "" && s.Check.Sources != "" {
+		// У проверенного корпуса записей может быть достаточно, даже если
+		// персональная LoRA уступила базовой модели на контрольных записях.
+		if (p.engine == spero || p.engine == omniVoice) && s.Check != nil && s.Check.Input == s.Input && s.Check.Weights == "" && s.Check.Sources != "" {
 			return s, nil
 		}
 		if key == "" || enoughClips(s.Clips, s.Seconds) {

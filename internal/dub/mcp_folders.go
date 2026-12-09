@@ -14,7 +14,7 @@ type redubArg struct {
 	Folder         string   `json:"folder,omitempty" jsonschema:"Одна директория вместо folders"`
 	Folders        []string `json:"folders,omitempty" jsonschema:"Директории относительно каталога подготовленных TXT. Точка означает весь каталог"`
 	ForceSynthesis bool     `json:"force_synthesis,omitempty" jsonschema:"Озвучить заново без копирования готовых дублей"`
-	Engine         string   `json:"engine,omitempty" jsonschema:"spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
+	Engine         string   `json:"engine,omitempty" jsonschema:"omnivoice, spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
 	Device         string   `json:"device,omitempty" jsonschema:"cosy-auto, hybrid, cpu или gpu"`
 }
 

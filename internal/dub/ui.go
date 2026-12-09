@@ -78,14 +78,17 @@ func scanLibrary(ctx context.Context) tea.Msg {
 	return l
 }
 
-func (m *dashboard) switchEngine() {
+func (m *dashboard) selectEngine(engine ttsEngine) {
+	if m.engine == engine {
+		return
+	}
 	current := ""
 	if m.page == stagesPage {
 		if items := m.availableStages(); m.stage < len(items) {
 			current = items[m.stage].id
 		}
 	}
-	m.engine = (m.engine + 1) % engineCount
+	m.engine = engine
 	m.env = nil
 	if m.defaultDevice || m.device == models.CosyAuto {
 		m.defaultDevice = true
@@ -96,6 +99,14 @@ func (m *dashboard) switchEngine() {
 			current = "characters"
 		}
 		m.stage = max(0, slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == current }))
+	}
+}
+
+func (m *dashboard) closeEngineMenu(confirm bool) {
+	m.page, m.scroll = m.engineBack, m.engineBackScroll
+	if confirm && engineChoices[m.engineIndex] != m.engine {
+		m.selectEngine(engineChoices[m.engineIndex])
+		m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
 	}
 }
 
@@ -161,16 +172,19 @@ const (
 	folderPage
 	upgradePage
 	preparePage
+	enginePage
 )
 
 type dashboard struct {
-	ctx            context.Context
-	device         models.Device
-	defaultDevice  bool
-	engine         ttsEngine
-	startupPrompt  bool
-	installScope   needs
-	pendingPreview func() tea.Cmd
+	ctx                           context.Context
+	device                        models.Device
+	defaultDevice                 bool
+	engine                        ttsEngine
+	engineIndex, engineBackScroll int
+	engineBack                    screen
+	startupPrompt                 bool
+	installScope                  needs
+	pendingPreview                func() tea.Cmd
 	library
 	page, back          screen
 	game, stage, scroll int
@@ -689,12 +703,26 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// Терминал может прислать несколько быстрых нажатий T одним сообщением.
-		if key != "" && strings.Trim(key, "tTеЕ") == "" && !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-			for range msg.Runes {
-				m.switchEngine()
+		if m.page == enginePage {
+			switch key {
+			case "enter", "right":
+				m.closeEngineMenu(true)
+			case "esc", "left", "t", "T", "е", "Е":
+				m.closeEngineMenu(false)
+			case "q", "й", "ctrl+c":
+				return m, tea.Quit
+			default:
+				if len(key) == 1 && key[0] >= '1' && int(key[0]-'1') < len(engineChoices) {
+					m.engineIndex = int(key[0] - '1')
+					m.closeEngineMenu(true)
+				}
 			}
-			m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
+			return m, nil
+		}
+		if (key == "t" || key == "T" || key == "е" || key == "Е") && !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+			m.engineIndex = slices.Index(engineChoices[:], m.engine)
+			m.engineBack, m.engineBackScroll = m.page, m.scroll
+			m.page, m.scroll = enginePage, 0
 			return m, nil
 		}
 		switch key {
@@ -831,12 +859,12 @@ const cliHelp = `Озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
-По умолчанию Fish S2 Pro использует готовую LoRA персонажа и образец голоса из оригинальной реплики.
-Если адаптера ещё нет, Fish озвучивает по образцу. Синтез идёт на GPU с переходом на CPU при нехватке видеопамяти.
+По умолчанию выбран OmniVoice + LoRA. При озвучке игры программа использует оригинальную реплику и готовую LoRA персонажа.
+Если подходящих записей мало, OmniVoice озвучивает по образцу. Синтез идёт на GPU с переходом на CPU при нехватке видеопамяти.
 Для Qwen3-TTS и Silero по умолчанию выбран гибридный режим с синтезом на CPU.
 Перед командой можно указать --device cosy-auto, --device hybrid, --device cpu или --device gpu.
-Перед командой можно указать --tts fish-s2-pro, --tts spero-1, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
-В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.
+Перед командой можно указать --tts omnivoice, --tts fish-s2-pro, --tts spero-1, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
+В меню T открывает список движков. Enter подтверждает выбор, Esc возвращает назад. D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,
 а --transfer-pitch переносит мелодику оригинала. По умолчанию сохраняется мелодика синтезатора.

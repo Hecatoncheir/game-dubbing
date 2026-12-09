@@ -316,6 +316,10 @@ func ttsRequirements(ctx context.Context) environment {
 	engine := engineFrom(ctx)
 	status := models.CosyStatus
 	id, label := "cosy", engine.String()
+	if engine == omniVoice {
+		status = models.OmniStatus
+		id = omniVoice.id()
+	}
 	if engine == spero {
 		status = models.SperoStatus
 		id = "spero-1"
@@ -397,7 +401,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
-	var speroSynth, speroTrainer bool
+	var omniSynth, omniTrainer, speroSynth, speroTrainer bool
 	var dns, vox, voxTrainer, fish, fishTrainer bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
@@ -410,6 +414,10 @@ func installPlan(missing environment) ([]installStep, error) {
 			silero = true
 		case "openvoice":
 			openvoice = true
+		case "omnivoice":
+			omniSynth = true
+		case "omnivoice-trainer":
+			omniTrainer = true
 		case "spero-1":
 			speroSynth = true
 		case "spero-1-trainer":
@@ -464,6 +472,18 @@ func installPlan(missing environment) ([]installStep, error) {
 	if openvoice {
 		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})
 		encoder = false
+	}
+	if omniSynth {
+		steps = append(steps, installStep{"Подготовить OmniVoice для озвучки", func(ctx context.Context) error { _, err := models.PrepareOmni(ctx); return err }})
+	}
+	if omniTrainer {
+		steps = append(steps, installStep{"Подготовить OmniVoice для обучения LoRA", func(ctx context.Context) error {
+			if models.TrainingGPU(ctx) {
+				ctx = models.WithDevice(ctx, models.GPU)
+			}
+			_, err := models.PrepareOmni(ctx)
+			return err
+		}})
 	}
 	if speroSynth {
 		steps = append(steps, installStep{"Подготовить Spero-1 и Qwen3-TTS 1.7B Base", func(ctx context.Context) error { _, err := models.PrepareSpero(ctx); return err }})

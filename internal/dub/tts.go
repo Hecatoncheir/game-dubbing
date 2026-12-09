@@ -22,30 +22,33 @@ const (
 	voxCPM
 	fishS2
 	spero
+	omniVoice
 	engineCount
 )
 
-func (e ttsEngine) String() string {
-	switch e {
-	case spero:
-		return "Spero-1"
-	case fishS2:
-		return "Fish Audio S2 Pro"
-	case voxCPM:
-		return "VoxCPM2"
-	case qwenTTS:
-		return "Qwen3-TTS"
-	case sileroTTS:
-		return "Silero TTS + OpenVoice V2"
-	}
-	return "CosyVoice 3"
+var engineChoices = [...]ttsEngine{fishS2, omniVoice, spero, voxCPM, cosyVoice, qwenTTS, sileroTTS}
+
+var engineNames = [engineCount]struct{ id, label string }{
+	cosyVoice: {"cosyvoice3", "CosyVoice 3"},
+	qwenTTS:   {"qwen3-tts", "Qwen3-TTS"},
+	sileroTTS: {"silero", "Silero TTS + OpenVoice V2"},
+	voxCPM:    {"voxcpm2", "VoxCPM2"},
+	fishS2:    {"fish-s2-pro", "Fish Audio S2 Pro"},
+	spero:     {"spero-1", "Spero-1"},
+	omniVoice: {"omnivoice", "OmniVoice"},
 }
 
+func (e ttsEngine) id() string     { return engineNames[e].id }
+func (e ttsEngine) String() string { return engineNames[e].label }
+
 func (e ttsEngine) curatedLoRA() bool {
-	return e == cosyVoice || e == voxCPM || e == fishS2 || e == spero
+	return e == cosyVoice || e == voxCPM || e == fishS2 || e == spero || e == omniVoice
 }
 
 func (e ttsEngine) prepare(ctx context.Context) (*models.CosyRuntime, error) {
+	if e == omniVoice {
+		return models.PrepareOmni(ctx)
+	}
 	if e == spero {
 		return models.PrepareSpero(ctx)
 	}
@@ -74,7 +77,7 @@ func withEngine(ctx context.Context, e ttsEngine) context.Context {
 func engineFrom(ctx context.Context) ttsEngine {
 	engine, ok := ctx.Value(engineKey{}).(ttsEngine)
 	if !ok {
-		return fishS2
+		return omniVoice
 	}
 	return engine
 }
@@ -104,7 +107,7 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 		return qwenPrompt(text)
 	case sileroTTS:
 		return sileroPrompt(text)
-	case voxCPM, fishS2, spero:
+	case voxCPM, fishS2, spero, omniVoice:
 		return cosyPrompt(text)
 	default:
 		return cosyBreathing(cosyPrompt(text), subtitle)
@@ -167,7 +170,7 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 		mode += " · " + voice
 	}
 	transcript := ""
-	if engine == fishS2 || engine == spero {
+	if engine == fishS2 || engine == spero || engine == omniVoice {
 		reference = o.reference
 		transcript = strings.TrimSpace(o.english)
 		if transcript == "" && l.ID != "" {

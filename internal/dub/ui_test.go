@@ -94,19 +94,36 @@ func TestConfirmInstallation(t *testing.T) {
 }
 
 func TestChooseEngineBeforeChecking(t *testing.T) {
-	for _, keys := range [][]string{{"t", "Е", "T"}, {"tЕT"}} {
+	for _, shortcut := range []bool{false, true} {
 		p := newProfile(t.TempDir())
 		p.Package = packageSpec{Archive: "audio.zip", Tree: "ready"}
 		old := library{games: []gameEntry{{root: p.root, profile: p}}, env: environment{{name: "Старый движок"}}}
-		m := &dashboard{ctx: context.Background(), library: old, engine: spero, page: stagesPage}
-		for _, k := range keys {
-			_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
-			if cmd != nil || m.loading || m.env != nil {
-				t.Fatal("переключение запустило проверку или сохранило состояние прежнего движка")
+		m := &dashboard{ctx: context.Background(), library: old, engine: fishS2, page: stagesPage}
+		press := func(msg tea.KeyMsg) {
+			t.Helper()
+			if _, cmd := m.Update(msg); cmd != nil || m.loading {
+				t.Fatal("выбор запустил проверку")
 			}
 		}
-		if m.engine != sileroTTS {
-			t.Fatalf("выбран %v", m.engine)
+		key := func(k string) { press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}) }
+		key("Е")
+		key("j")
+		if m.page != enginePage || m.engine != fishS2 || m.env == nil {
+			t.Fatal("просмотр изменил выбранный движок")
+		}
+		press(tea.KeyMsg{Type: tea.KeyEsc})
+		if m.page != stagesPage || m.env == nil || m.engine != fishS2 {
+			t.Fatal("отмена изменила настройки")
+		}
+		key("T")
+		if shortcut {
+			key("2")
+		} else {
+			key("j")
+			press(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		if m.page != stagesPage || m.engine != omniVoice || m.env != nil {
+			t.Fatal("не применён выбор OmniVoice")
 		}
 		if cmd := m.open(); cmd == nil || !m.loading || m.pendingStage != "pack" || m.live != nil {
 			t.Fatal("Enter должен сначала проверить окончательный выбор")

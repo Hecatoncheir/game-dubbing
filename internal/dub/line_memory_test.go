@@ -83,7 +83,7 @@ func TestLineMemoryJournalsBoundariesAndReserve(t *testing.T) {
 		t.Fatal(rows)
 	}
 	for i, w := range want {
-		if !strings.Contains(rows[i], "реплика="+w) || !strings.Contains(rows[i], "fish-s2-pro_rss_mib=0") || !strings.Contains(rows[i], "ollama_rss_mib=") {
+		if !strings.Contains(rows[i], "реплика="+w) || !strings.Contains(rows[i], "omnivoice_rss_mib=0") || !strings.Contains(rows[i], "ollama_rss_mib=") {
 			t.Fatal(rows[i])
 		}
 	}

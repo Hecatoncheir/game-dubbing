@@ -39,8 +39,9 @@ func TestDeviceSelection(t *testing.T) {
 		}
 	}
 	m := &dashboard{ctx: ctx, defaultDevice: true, device: cosyVoice.defaultDevice()}
-	for _, want := range []models.Device{models.Hybrid, models.Hybrid, models.CosyAuto} {
-		m.switchEngine()
+	for _, e := range []ttsEngine{qwenTTS, sileroTTS, voxCPM, omniVoice} {
+		want := e.defaultDevice()
+		m.selectEngine(e)
 		if m.device != want {
 			t.Fatalf("движок %s: выбрано %s, ожидалось %s", m.engine, m.device, want)
 		}
@@ -51,8 +52,8 @@ func TestDeviceSelection(t *testing.T) {
 		if _, cmd := m.Update(key); cmd == nil || m.device != want || !m.loading {
 			t.Fatal("не применён выбор", want)
 		}
-		for range engineCount {
-			m.switchEngine()
+		for _, e := range engineChoices {
+			m.selectEngine(e)
 			if m.device != want {
 				t.Fatal("потерян ручной выбор", want, m.engine)
 			}

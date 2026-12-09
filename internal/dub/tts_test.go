@@ -19,8 +19,9 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		tts    ttsEngine
 		device models.Device
 	}{
+		{[]string{"--tts=OmniVoice"}, omniVoice, models.CosyAuto},
 		{[]string{"--tts=spero-1"}, spero, models.CosyAuto},
-		{nil, fishS2, models.CosyAuto},
+		{nil, omniVoice, models.CosyAuto},
 		{[]string{"--tts=fish-s2-pro"}, fishS2, models.CosyAuto},
 		{[]string{"--tts=voxcpm2"}, voxCPM, models.CosyAuto},
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
@@ -40,15 +41,25 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		}
 	}
 	m := dashboard{ctx: ctx, engine: engineFrom(ctx), startupPrompt: true}
-	lib := library{env: environment{{"Fish Audio S2 Pro", speech, false, "fish-s2-pro"}}}
-	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Fish") {
+	lib := library{env: environment{{"OmniVoice", speech, false, "omnivoice"}}}
+	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "OmniVoice") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	for _, want := range []ttsEngine{spero, cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2} {
-		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
+	for i, want := range engineChoices {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
+		if m.page != enginePage || engineChoices[m.engineIndex] != m.engine {
+			t.Fatal("список не открылся на действующем движке")
+		}
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('1' + i)}})
 		if cmd != nil || m.loading || engineFrom(m.selection()) != want {
-			t.Fatal("движок меню не сменился", want)
+			t.Fatal("не применён выбор", want)
+		}
+	}
+	for _, id := range []string{"omnivoice", "omnivoice-trainer"} {
+		plan, err := installPlan(environment{{"OmniVoice", speech | training, false, id}})
+		if err != nil || len(plan) != 1 || !strings.Contains(plan[0].label, "OmniVoice") {
+			t.Fatal(id, plan, err)
 		}
 	}
 }
@@ -58,7 +69,7 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 	ctx := context.Background()
 	state := lineState{Input: "text", Audio: "wav"}
 	var firstKey string
-	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, fishS2, spero, qwenTTS, cosyVoice, voxCPM, fishS2, spero} {
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, fishS2, spero, omniVoice, qwenTTS, cosyVoice, voxCPM, fishS2, spero, omniVoice} {
 		selected := withEngine(ctx, engine)
 		if err := p.indexCorpora(selected); err != nil {
 			t.Fatal(err)
@@ -72,6 +83,9 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 			}
 		} else {
 			subdir := "cosyvoice3"
+			if engine == omniVoice {
+				subdir = "omnivoice"
+			}
 			if engine == spero {
 				subdir = "spero-1"
 			}
@@ -144,11 +158,11 @@ func TestSileroMenuUsesFingerprints(t *testing.T) {
 	if m.engine != cosyVoice || m.stage < 0 {
 		t.Fatal("этап LoRA для CosyVoice")
 	}
-	m.switchEngine()
+	m.selectEngine(qwenTTS)
 	if m.engine != qwenTTS || m.stage != stageIndex("lora") {
 		t.Fatal("этап LoRA для Qwen")
 	}
-	m.switchEngine()
+	m.selectEngine(sileroTTS)
 	if m.engine != sileroTTS || stageIndex("lora") >= 0 || m.stage != stageIndex("characters") {
 		t.Fatal("выбор подготовки голосов для Silero")
 	}
