@@ -6,7 +6,7 @@
 
 ## Игры Steam с готовыми инструкциями
 
-| Игра | Инструкция для `/prepare` |
+| Игра | Инструкции |
 | --- | --- |
 | [Dispatch](https://store.steampowered.com/app/2592160/Dispatch/) | [Dispatch.json](prepare/Dispatch.json) |
 
