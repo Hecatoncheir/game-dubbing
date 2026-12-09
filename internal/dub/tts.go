@@ -21,11 +21,14 @@ const (
 	sileroTTS
 	voxCPM
 	fishS2
+	spero
 	engineCount
 )
 
 func (e ttsEngine) String() string {
 	switch e {
+	case spero:
+		return "Spero-1"
 	case fishS2:
 		return "Fish Audio S2 Pro"
 	case voxCPM:
@@ -38,9 +41,14 @@ func (e ttsEngine) String() string {
 	return "CosyVoice 3"
 }
 
-func (e ttsEngine) curatedLoRA() bool { return e == cosyVoice || e == voxCPM || e == fishS2 }
+func (e ttsEngine) curatedLoRA() bool {
+	return e == cosyVoice || e == voxCPM || e == fishS2 || e == spero
+}
 
 func (e ttsEngine) prepare(ctx context.Context) (*models.CosyRuntime, error) {
+	if e == spero {
+		return models.PrepareSpero(ctx)
+	}
 	if e == fishS2 {
 		return models.PrepareFish(ctx)
 	}
@@ -66,7 +74,7 @@ func withEngine(ctx context.Context, e ttsEngine) context.Context {
 func engineFrom(ctx context.Context) ttsEngine {
 	engine, ok := ctx.Value(engineKey{}).(ttsEngine)
 	if !ok {
-		return fishS2
+		return spero
 	}
 	return engine
 }
@@ -96,7 +104,7 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 		return qwenPrompt(text)
 	case sileroTTS:
 		return sileroPrompt(text)
-	case voxCPM, fishS2:
+	case voxCPM, fishS2, spero:
 		return cosyPrompt(text)
 	default:
 		return cosyBreathing(cosyPrompt(text), subtitle)
@@ -149,8 +157,17 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 		activity.Printf(ctx, "VoxCPM2 · инструкция по подаче · %s\n", direction)
 		prompt = "(" + direction + ")" + prompt
 	}
+	voice := ""
+	if engine == spero {
+		var err error
+		voice, err = p.speroVoice(ctx, reference)
+		if err != nil {
+			return "", err
+		}
+		mode += " · " + voice
+	}
 	transcript := ""
-	if engine == fishS2 {
+	if engine == fishS2 || engine == spero {
 		reference = o.reference
 		transcript = strings.TrimSpace(o.english)
 		if transcript == "" && l.ID != "" {
@@ -169,9 +186,11 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 			var err error
 			transcript, err = asr.recognize(ctx, reference, lang)
 			if err != nil {
-				return "", fmt.Errorf("расшифровка образца Fish: %w", err)
+				return "", fmt.Errorf("расшифровка образца %s: %w", engine, err)
 			}
 		}
+	}
+	if engine == fishS2 {
 		o.english = transcript
 		direction, err := p.savedDirection(ctx, l.ID, prompt, o, fishS2)
 		if err != nil {
@@ -184,7 +203,7 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 	}
 	activity.Printf(ctx, "%s · %s · %s · текст для синтеза: «%s»\n", engine, character, mode, prompt)
 	out := filepath.Join(dir, "synth.wav")
-	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter, transcript)
+	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter, transcript, voice)
 }
 
 func (p *profile) closeCosy() {
@@ -201,18 +220,18 @@ func (p *profile) releaseCosy() {
 	}
 }
 
-func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter, transcript string) error {
+func (p *profile) synthesizeCosy(ctx context.Context, reference, text, out, adapter, transcript, voice string) error {
 	if recovering, _ := ctx.Value(ramRecoveryKey{}).(bool); recovering && !p.cosy.Loaded() {
 		if voices, ok := ctx.Value(chatVoicesKey{}).(chatVoices); ok && voices.speech != nil {
 			voices.speech.close()
 		}
 	}
 	return p.onCosyDevice(ctx, func(ctx context.Context) error {
-		return p.recordCosy(ctx, reference, text, out, adapter, transcript)
+		return p.recordCosy(ctx, reference, text, out, adapter, transcript, voice)
 	})
 }
 
-func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter, transcript string) error {
+func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter, transcript, voice string) error {
 	minimum := uint64(4096 * mib)
 	if p.cosy.Loaded() {
 		minimum = 512 * mib
@@ -238,7 +257,7 @@ func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter,
 			return err
 		}
 	}
-	err = p.cosy.Synthesize(ctx, reference, text, out, adapter, transcript, budget)
+	err = p.cosy.Synthesize(ctx, reference, text, out, adapter, transcript, voice, budget)
 	if err == nil && g != nil && p.cosyGuard == nil {
 		g.evictCosy = p.closeCosy
 	}
@@ -316,23 +335,31 @@ func sileroPrompt(text string) string {
 	})
 }
 
-func (p *profile) sileroSpeaker(ctx context.Context, reference string) (string, error) {
-	if name := p.sileroSpeakers[reference]; name != "" {
-		return name, nil
+func (p *profile) highVoice(ctx context.Context, reference string) (bool, error) {
+	if high, ok := p.highVoices[reference]; ok {
+		return high, nil
 	}
 	track, err := voiceContour(ctx, reference, false)
 	if err != nil {
+		return false, err
+	}
+	high := voiceCenter(track).pitch >= 12*math.Log2(165)
+	if p.highVoices == nil {
+		p.highVoices = make(map[string]bool)
+	}
+	p.highVoices[reference] = high
+	return high, nil
+}
+
+func (p *profile) speroVoice(ctx context.Context, reference string) (string, error) {
+	high, err := p.highVoice(ctx, reference)
+	if err != nil {
 		return "", err
 	}
-	speaker := "aidar"
-	if voiceCenter(track).pitch >= 12*math.Log2(165) {
-		speaker = "kseniya"
+	if high {
+		return "spero-f1", nil
 	}
-	if p.sileroSpeakers == nil {
-		p.sileroSpeakers = make(map[string]string)
-	}
-	p.sileroSpeakers[reference] = speaker
-	return speaker, nil
+	return "spero-m1", nil
 }
 
 func (p *profile) synthesizeSilero(ctx context.Context, character, reference string, o options, dir string) (string, error) {
@@ -343,9 +370,13 @@ func (p *profile) synthesizeSilero(ctx context.Context, character, reference str
 		}
 		p.silero = runtime
 	}
-	speaker, err := p.sileroSpeaker(ctx, reference)
+	high, err := p.highVoice(ctx, reference)
 	if err != nil {
 		return "", err
+	}
+	speaker := "aidar"
+	if high {
+		speaker = "kseniya"
 	}
 	prompt := sileroTTS.prompt(o.text, o.subtitle)
 	activity.Action(ctx, "Silero TTS синтезирует речь")

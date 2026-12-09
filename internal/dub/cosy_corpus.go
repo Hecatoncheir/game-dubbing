@@ -16,10 +16,13 @@ import (
 	"game-dubbing/internal/models"
 )
 
-const maxCosyClips = 800
+const maxCosyClips = 120
 const cosyCorpusRecipe = "cosyvoice3-2512-curated-r8-a16-v1"
 
 func (e ttsEngine) corpusRecipe() string {
+	if e == spero {
+		return "spero1-qwen17-stock-r8-a16-v1"
+	}
 	if e == fishS2 {
 		return "fish-s2-pro-fast-ar-r8-a16-v1"
 	}
@@ -404,6 +407,9 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 	keep := func(reason string) (adapterState, error) {
 		activity.Printf(ctx, "%s · %s · прошли отбор %d\n", name, reason, len(rows))
 		if active.AdapterSHA == "" {
+			if p.engine == spero {
+				return p.saveCosyCheck(ctx, name, s, c.key, reason)
+			}
 			return s, saveJSON(filepath.Join(dir, "state.json"), s)
 		}
 		return p.saveCosyCheck(ctx, name, active, c.key, reason)
@@ -423,7 +429,7 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 		manifest = append(manifest, trainingRow{audio, r.Text, r.Seconds, r.Validation})
 	}
 	activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s · %d реплик", p.engine, name, len(rows)))
-	path, err := p.trainAdapter(ctx, manifest, tmp, oldFile)
+	path, err := p.trainAdapter(ctx, name, manifest, tmp, oldFile)
 	if err != nil {
 		return active, err
 	}
@@ -431,13 +437,17 @@ func (p *profile) fitCosy(ctx context.Context, name string, c voiceCorpus, tmp s
 	if err = readJSON(path+".scores.json", &report.Scores); err != nil {
 		return active, err
 	}
-	if active.AdapterSHA != "" {
-		if report.Scores.Baseline == nil {
-			return active, errors.New("нет контрольной оценки действующей LoRA")
+	if active.AdapterSHA != "" || p.engine == spero {
+		baseline := "действующая LoRA"
+		if active.AdapterSHA == "" {
+			baseline = "штатная LoRA Spero-1"
 		}
-		activity.Printf(ctx, "Контрольные реплики · действующая LoRA %.4f · новая %.4f\n", *report.Scores.Baseline, report.Scores.Best)
+		if report.Scores.Baseline == nil {
+			return active, fmt.Errorf("отсутствует контрольная оценка для сравнения (%s)", baseline)
+		}
+		activity.Printf(ctx, "Контрольные реплики · %s %.4f · новая LoRA %.4f\n", baseline, *report.Scores.Baseline, report.Scores.Best)
 		if report.Scores.Best >= *report.Scores.Baseline {
-			return keep("сохранена прежняя LoRA по результатам проверки")
+			return keep("по результатам проверки сохранена " + baseline)
 		}
 	}
 	if err = ctx.Err(); err != nil {

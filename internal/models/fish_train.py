@@ -13,7 +13,7 @@ def training_features(model, text, codes, ref_text, ref_codes):
     from fish_speech.models.text2semantic.llama import BaseTransformer
     hidden = BaseTransformer.forward_generate(model, seq[None], return_all=True).hidden_states
     hidden = model.fast_project_in(hidden[0, prefix.size(1)-1:])
-    # Ограничиваем расход ОЗУ для длинных реплик и корпусов из 800 записей.
+    # Ограничиваем расход ОЗУ при обработке длинных реплик.
     pos = torch.linspace(0, target.size(1)-1, min(64, target.size(1)), device=device).long()
     return hidden[pos].cpu(), target.T[pos].cpu()
 

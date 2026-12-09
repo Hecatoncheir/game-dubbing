@@ -95,6 +95,8 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			switch strings.ToLower(value) {
 			case "silero":
 				ctx = withEngine(ctx, sileroTTS)
+			case "spero-1", "spero":
+				ctx = withEngine(ctx, spero)
 			case "fish-s2-pro", "fish":
 				ctx = withEngine(ctx, fishS2)
 			case "voxcpm2":
@@ -104,7 +106,7 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			case "qwen3-tts":
 				ctx = withEngine(ctx, qwenTTS)
 			default:
-				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите fish-s2-pro, voxcpm2, silero, cosyvoice3 или qwen3-tts", value)
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите spero-1, fish-s2-pro, voxcpm2, silero, cosyvoice3 или qwen3-tts", value)
 			}
 		case "--device":
 			switch strings.ToLower(value) {
@@ -123,7 +125,7 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 	}
 	ctx = models.WithDefaultDevice(ctx, engineFrom(ctx).defaultDevice())
 	if models.DeviceFrom(ctx) == models.CosyAuto && !engineFrom(ctx).curatedLoRA() {
-		return ctx, nil, errors.New("режим cosy-auto доступен для Fish S2 Pro, VoxCPM2 и CosyVoice 3")
+		return ctx, nil, errors.New("режим cosy-auto доступен для Spero-1, Fish S2 Pro, VoxCPM2 и CosyVoice 3")
 	}
 	return ctx, args, nil
 }

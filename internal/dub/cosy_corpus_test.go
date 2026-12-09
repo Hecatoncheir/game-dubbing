@@ -44,11 +44,12 @@ func TestCosyValidationAndEpisodeSelection(t *testing.T) {
 		t.Fatal(got)
 	}
 	old := []corpusRow{{SHA: "z", Text: "Old control", Validation: true}}
-	rows := make([]corpusRow, 800)
+	rows := make([]corpusRow, maxCosyClips)
 	for i := range rows {
 		rows[i] = corpusRow{SHA: signature(i), Text: "phrase"}
 	}
-	rows[799] = old[0]
+	last := len(rows) - 1
+	rows[last] = old[0]
 	if !assignValidation(rows, old) {
 		t.Fatal("не сохранился контроль")
 	}
@@ -58,10 +59,10 @@ func TestCosyValidationAndEpisodeSelection(t *testing.T) {
 			count++
 		}
 	}
-	if count != 30 || !rows[799].Validation {
+	if count != 12 || !rows[last].Validation {
 		t.Fatal(count)
 	}
-	rows[799].Text = "Changed"
+	rows[last].Text = "Changed"
 	if assignValidation(rows, old) {
 		t.Fatal("изменился текст контрольной записи")
 	}
@@ -211,6 +212,31 @@ func TestCosyFullBuildWithNoPendingAudioAndExistingAdapters(t *testing.T) {
 	}
 	if err := readJSON(state, &result); err != nil || result.Check.Input != key {
 		t.Fatal(result.Check, err)
+	}
+}
+
+func TestLoRAAtOrAboveSelectionLimitIsReused(t *testing.T) {
+	ctx := withEngine(context.Background(), spero)
+	p := newProfile(t.TempDir())
+	p.engine = spero
+	p.Characters = map[string]character{"hero": {Reference: "ref.wav"}}
+	weights := []byte("trained adapter")
+	s := adapterState{Input: signature("existing"), Seconds: 600, AdapterSHA: textDigest(weights)}
+	file := p.adapterFile("hero", s.Input)
+	if err := atomicWrite(file, weights); err != nil {
+		t.Fatal(err)
+	}
+	for _, clips := range []int{120, 800} {
+		s.Clips = clips
+		if err := saveJSON(filepath.Join(p.adapterDir("hero"), "state.json"), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.collectCorpora(ctx, improveReady); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.corpora) != 0 || p.needsCosyUpgrade("hero") || p.takeAdapter("hero") != file {
+			t.Fatalf("адаптер на %d репликах должен использоваться без нового отбора", s.Clips)
+		}
 	}
 }
 

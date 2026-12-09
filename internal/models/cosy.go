@@ -42,9 +42,10 @@ var cosyScript string
 var cosyRequirements string
 
 type CosyRuntime struct {
-	root, env string
-	vox, fish bool
-	runner    *cosyWorker
+	root, env   string
+	vox, fish   bool
+	speroSource string
+	runner      *cosyWorker
 }
 
 func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
@@ -57,6 +58,9 @@ func cosyPaths(ctx context.Context) (*CosyRuntime, error) {
 }
 
 func (c *CosyRuntime) name() string {
+	if c.speroSource != "" {
+		return "Spero-1"
+	}
 	if c.fish {
 		return "Fish Audio S2 Pro"
 	}
@@ -67,6 +71,12 @@ func (c *CosyRuntime) name() string {
 }
 
 func (c *CosyRuntime) script(train bool) string {
+	if c.speroSource != "" {
+		if train {
+			return speroScript + "\n" + speroTrainScript
+		}
+		return speroScript
+	}
 	if c.fish {
 		if train {
 			return fishScript + "\n" + fishTrainScript
@@ -83,18 +93,23 @@ func (c *CosyRuntime) script(train bool) string {
 }
 
 func (c *CosyRuntime) vars() []string {
-	if c.fish || c.vox {
-		source := ""
-		if c.fish {
-			source = filepath.Join(c.root, "source")
-		}
-		return []string{"PYTHONPATH=" + source, "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1", "TOKENIZERS_PARALLELISM=false", "OMP_NUM_THREADS=3", "MKL_NUM_THREADS=3", "OPENBLAS_NUM_THREADS=2"}
+	source := filepath.Join(c.root, "source")
+	switch {
+	case c.speroSource != "":
+		source = strings.Join([]string{c.speroSource, filepath.Join(c.speroSource, "finetuning")}, string(os.PathListSeparator))
+	case c.vox:
+		source = ""
+	case !c.fish:
+		source += string(os.PathListSeparator) + filepath.Join(c.root, "matcha")
 	}
-	return []string{
-		"PYTHONPATH=" + filepath.Join(c.root, "source") + ":" + filepath.Join(c.root, "matcha"),
-		"PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
+	env := []string{
+		"PYTHONPATH=" + source, "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
 		"TOKENIZERS_PARALLELISM=false", "OMP_NUM_THREADS=3", "MKL_NUM_THREADS=3", "OPENBLAS_NUM_THREADS=2",
 	}
+	if c.speroSource != "" {
+		env = append(env, "SPERO_BASE="+filepath.Join(filepath.Dir(c.root), speroBaseRevision))
+	}
+	return env
 }
 
 const cosyImports = "from peft import inject_adapter_in_model; from cosyvoice.cli.cosyvoice import AutoModel; from cosyvoice.dataset import processor; from cosyvoice.flow import flow_matching; from cosyvoice.hifigan import generator"
@@ -215,10 +230,10 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 	return c, nil
 }
 
-func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter, transcript string, budget uint64) error {
+func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter, transcript, voice string, budget uint64) error {
 	// Вход энкодера CosyVoice ограничен 30 секундами и частотой от 16 кГц.
-	if c.fish {
-		return c.request(ctx, budget, cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript})
+	if c.fish || c.speroSource != "" {
+		return c.request(ctx, budget, cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript, Voice: voice})
 	}
 	ref := filepath.Join(filepath.Dir(output), "reference.wav")
 	if err := modelCommand(ctx, nil, "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", reference, "-t", "29.9", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref); err != nil {
@@ -228,15 +243,24 @@ func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, a
 }
 
 func (c *CosyRuntime) Train(ctx context.Context, manifest, output string, budget uint64) error {
-	return c.TrainCompared(ctx, manifest, output, budget, "")
+	return c.TrainCompared(ctx, manifest, output, budget, "", "")
 }
 
-func (c *CosyRuntime) TrainCompared(ctx context.Context, manifest, output string, budget uint64, previous string) error {
+func (c *CosyRuntime) TrainCompared(ctx context.Context, manifest, output string, budget uint64, previous, voice string) error {
 	env := c.vars()
+	if c.speroSource != "" {
+		env = append(env, "SPERO_VOICE="+voice)
+	}
 	device := DeviceFrom(ctx).Speech()
 	if device == CPU {
 		env = append(env, "CUDA_VISIBLE_DEVICES=")
 	}
 	command := []string{"-u", "-c", c.script(true), "train", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10), manifest, output, previous}
-	return modelCommand(ctx, env, filepath.Join(c.env, "bin/python"), command...)
+	outputLog := activity.Stderr(ctx)
+	if c.speroSource != "" && activity.Enabled(ctx) {
+		display := &qwenTrainingOutput{ctx: ctx}
+		defer display.flush()
+		outputLog = display
+	}
+	return runModelCommand(ctx, outputLog, env, filepath.Join(c.env, "bin/python"), command...)
 }

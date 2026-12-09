@@ -213,6 +213,9 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 				missing[name] = true
 			}
 		} else if mode != improveReady {
+			if state.Check != nil {
+				p.adapters[name] = state
+			}
 			missing[name] = true
 			if p.engine.curatedLoRA() {
 				checkSources[name] = true
@@ -243,6 +246,8 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 		for name := range checkSources {
 			if p.cosyChecked(name) {
 				delete(missing, name)
+			} else if p.adapters[name].AdapterSHA == "" {
+				delete(p.adapters, name)
 			}
 		}
 		if len(missing) == 0 {
@@ -347,6 +352,9 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 
 func (p *profile) adapterDir(name string) string {
 	dir := p.file(p.Paths.Characters, name)
+	if p.engine == spero {
+		return filepath.Join(dir, "spero-1")
+	}
 	if p.engine == fishS2 {
 		return filepath.Join(dir, "fish-s2-pro")
 	}
@@ -380,6 +388,11 @@ func (p *profile) cachedAdapter(name, key string) (adapterState, error) {
 		return adapterState{}, nil
 	}
 	if s.AdapterSHA == "" {
+		// У проверенного Spero-корпуса записей может быть достаточно, даже если
+		// персональная LoRA уступила штатному голосу на контрольных записях.
+		if p.engine == spero && s.Check != nil && s.Check.Input == s.Input && s.Check.Weights == "" && s.Check.Sources != "" {
+			return s, nil
+		}
 		if key == "" || enoughClips(s.Clips, s.Seconds) {
 			return adapterState{}, nil
 		}
@@ -447,7 +460,7 @@ func (p *profile) trainingRows(ctx context.Context, c voiceCorpus, tmp string) (
 	return rows, nil
 }
 
-func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp, previous string) (string, error) {
+func (p *profile) trainAdapter(ctx context.Context, name string, rows []trainingRow, tmp, previous string) (string, error) {
 	data, err := json.Marshal(rows)
 	if err != nil {
 		return "", err
@@ -473,8 +486,15 @@ func (p *profile) trainAdapter(ctx context.Context, rows []trainingRow, tmp, pre
 		if err != nil {
 			return "", err
 		}
+		voice := ""
+		if p.engine == spero {
+			voice, err = p.speroVoice(ctx, p.file(p.Paths.Original, p.Characters[name].Reference))
+			if err != nil {
+				return "", err
+			}
+		}
 		run = func(ctx context.Context, manifest, output string, budget uint64) error {
-			return p.cosyTrainer.TrainCompared(ctx, manifest, output, budget, previous)
+			return p.cosyTrainer.TrainCompared(ctx, manifest, output, budget, previous, voice)
 		}
 		output = filepath.Join(tmp, "adapter.safetensors")
 	} else {
@@ -524,7 +544,7 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 		}
 		if enoughClips(s.Clips, s.Seconds) {
 			activity.Action(ctx, fmt.Sprintf("Обучение LoRA · %s · %s", p.engine, name))
-			path, err := p.trainAdapter(ctx, rows, tmp, "")
+			path, err := p.trainAdapter(ctx, name, rows, tmp, "")
 			if err != nil {
 				return s, err
 			}

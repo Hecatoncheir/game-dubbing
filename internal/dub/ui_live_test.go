@@ -167,7 +167,7 @@ func TestLiveLoRACountsSurviveModelMessagesAndReset(t *testing.T) {
 	j.update(activity.Event{Message: "Проход 1/3"}, now)
 	for _, width := range []int{34, 96} {
 		view := strings.Join(j.lines(width, 20, now), "\n")
-		for _, label := range []string{"Найдено 240", "104", "Принято 17/800", "Проход 1/3"} {
+		for _, label := range []string{"Найдено 240", "104", "Принято 17/120", "Проход 1/3"} {
 			if !strings.Contains(view, label) {
 				t.Fatalf("нет %q в окне %d:\n%s", label, width, view)
 			}

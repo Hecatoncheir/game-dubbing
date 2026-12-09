@@ -134,7 +134,7 @@ type profile struct {
 	cosyCPUOnly       bool
 	qwen              *models.QwenRuntime
 	silero            *models.SileroRuntime
-	sileroSpeakers    map[string]string
+	highVoices        map[string]bool
 }
 
 func localPath(s string) bool {
@@ -201,6 +201,7 @@ func (p *profile) validate(stage string) error {
 	for name := range p.Characters {
 		voiceFiles[path.Join(name, "state.json")] = true
 		voiceFiles[path.Join(name, "voxcpm2")] = true
+		voiceFiles[path.Join(name, "spero-1")] = true
 		voiceFiles[path.Join(name, "fish-s2-pro")] = true
 		voiceFiles[path.Join(name, "cosyvoice3")] = true
 	}

@@ -2,6 +2,7 @@ package dub
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +19,8 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		tts    ttsEngine
 		device models.Device
 	}{
-		{nil, fishS2, models.CosyAuto},
+		{[]string{"--tts=spero-1"}, spero, models.CosyAuto},
+		{nil, spero, models.CosyAuto},
 		{[]string{"--tts=fish-s2-pro"}, fishS2, models.CosyAuto},
 		{[]string{"--tts=voxcpm2"}, voxCPM, models.CosyAuto},
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
@@ -38,12 +40,12 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		}
 	}
 	m := dashboard{ctx: ctx, engine: engineFrom(ctx), startupPrompt: true}
-	lib := library{env: environment{{"Fish S2 Pro", speech, false, "fish-s2-pro"}}}
-	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Fish S2 Pro") {
+	lib := library{env: environment{{"Spero-1", speech, false, "spero-1"}}}
+	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Spero-1") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2} {
+	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2, spero} {
 		m.loading = false
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
 		if cmd == nil || engineFrom(m.selection()) != want {
@@ -57,7 +59,7 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 	ctx := context.Background()
 	state := lineState{Input: "text", Audio: "wav"}
 	var firstKey string
-	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, fishS2, qwenTTS, cosyVoice, voxCPM, fishS2} {
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, voxCPM, fishS2, spero, qwenTTS, cosyVoice, voxCPM, fishS2, spero} {
 		selected := withEngine(ctx, engine)
 		if err := p.indexCorpora(selected); err != nil {
 			t.Fatal(err)
@@ -71,6 +73,9 @@ func TestSeparateAdapterCachesAndFolderResume(t *testing.T) {
 			}
 		} else {
 			subdir := "cosyvoice3"
+			if engine == spero {
+				subdir = "spero-1"
+			}
 			if engine == fishS2 {
 				subdir = "fish-s2-pro"
 			}
@@ -172,5 +177,36 @@ func TestVoxDirectionFromOriginalAndText(t *testing.T) {
 	opts.forceWhisper = true
 	if !strings.Contains(voxDirection(track, opts), "whisper") {
 		t.Fatal("не применён ручной выбор шёпота")
+	}
+}
+
+func TestSperoRemembersStockAfterValidation(t *testing.T) {
+	ctx := withEngine(context.Background(), spero)
+	p := profile{root: t.TempDir(), spec: spec{Characters: map[string]character{"hero": {}}, Paths: gamePaths{Characters: "characters", Original: "original", OriginalText: "original_text"}}}
+	if err := p.indexCorpora(ctx); err != nil {
+		t.Fatal(err)
+	}
+	corpus := p.corpora["hero"]
+	if err := os.MkdirAll(p.adapterDir("hero"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.saveCosyCheck(ctx, "hero", adapterState{Input: corpus.key, Clips: 40, Seconds: 120}, corpus.key, "выбран штатный голос"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.indexCorpora(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := p.corpora["hero"]; found || p.adapters["hero"].Check == nil {
+		t.Fatal("повторный отбор проверенного корпуса", p.corpora, p.adapters)
+	}
+	if err := saveJSON(filepath.Join(p.adapterDir("hero"), "state.json"), adapterState{Input: corpus.key, Clips: 40, Seconds: 120, Check: &cosyCheck{Input: corpus.key, Sources: "другие исходники"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Если изменились метаданные, вычисляется полный ключ корпуса, прежде чем выбрать модель.
+	if err := p.indexCorpora(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := p.corpora["hero"]; !found {
+		t.Fatal("пропущена повторная проверка изменённых исходников")
 	}
 }

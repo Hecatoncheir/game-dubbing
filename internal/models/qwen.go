@@ -220,17 +220,13 @@ func QwenStatus(ctx context.Context) (synth, train bool) {
 
 type QwenTrainer struct{ python, source, weights string }
 
-func PrepareQwenTrainer(ctx context.Context) (*QwenTrainer, error) {
-	root, err := qwenDir()
-	if err != nil {
-		return nil, err
-	}
+func prepareQwenPython(ctx context.Context, root string) error {
 	src := filepath.Join(root, "source")
 	if err := qwenComponent(ctx, src, "finetuning/dataset.py", func(tmp string) error { return qwenArchive(ctx, tmp, sourceURL, sourceArchive, sourceSHA) }); err != nil {
-		return nil, err
+		return err
 	}
 	dir := trainingEnv(ctx, root)
-	err = qwenComponent(ctx, dir, "bin/python", func(tmp string) error {
+	return qwenComponent(ctx, dir, "bin/python", func(tmp string) error {
 		if _, err := exec.LookPath("uv"); err != nil {
 			return errors.New("для обучения LoRA установите uv через проверку окружения")
 		}
@@ -245,14 +241,21 @@ func PrepareQwenTrainer(ctx context.Context) (*QwenTrainer, error) {
 		}
 		return modelCommand(ctx, nil, "uv", args...)
 	})
+}
+
+func PrepareQwenTrainer(ctx context.Context) (*QwenTrainer, error) {
+	root, err := qwenDir()
 	if err != nil {
+		return nil, err
+	}
+	if err := prepareQwenPython(ctx, root); err != nil {
 		return nil, err
 	}
 	weights := filepath.Join(root, "weights")
 	if err = qwenFiles(ctx, weights, weightsURL, trainingAssets); err != nil {
 		return nil, err
 	}
-	return &QwenTrainer{filepath.Join(dir, "bin/python"), src, weights}, nil
+	return &QwenTrainer{filepath.Join(trainingEnv(ctx, root), "bin/python"), filepath.Join(root, "source"), weights}, nil
 }
 
 func (t *QwenTrainer) Train(ctx context.Context, manifest, out string, budget uint64) error {

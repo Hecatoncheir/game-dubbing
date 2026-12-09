@@ -13,7 +13,7 @@ var vimHelp = []string{
 	"h / l, ← / →      Назад / открыть выбранный пункт",
 	"gg / G            Начало / конец списка",
 	"Ctrl+D / Ctrl+U   На пол-экрана вниз / вверх",
-	"T                 Движок озвучки: Fish S2 Pro, VoxCPM2, CosyVoice 3, Qwen3-TTS или Silero + OpenVoice",
+	"T                 Движок озвучки: Spero-1, Fish S2 Pro, VoxCPM2, CosyVoice 3, Qwen3-TTS или Silero + OpenVoice",
 	"D                 Выбрать устройство озвучки в меню игры, этапов или окружения",
 	"M                 Показать или скрыть ресурсы",
 	"Enter             Открыть или подтвердить действие",

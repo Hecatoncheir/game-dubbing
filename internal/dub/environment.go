@@ -314,6 +314,10 @@ func ttsRequirements(ctx context.Context) environment {
 	engine := engineFrom(ctx)
 	status := models.CosyStatus
 	id, label := "cosy", engine.String()
+	if engine == spero {
+		status = models.SperoStatus
+		id = "spero-1"
+	}
 	if engine == fishS2 {
 		status = models.FishStatus
 		id = "fish-s2-pro"
@@ -360,8 +364,8 @@ func ttsRequirements(ctx context.Context) environment {
 	if install != 0 {
 		e = append(e, requirement{"uv · установка библиотек " + label, install, onPath("uv"), "uv"})
 	}
-	if install != 0 && engine == fishS2 {
-		e = append(e, requirement{"tar · распаковка Fish S2 Pro", install, onPath("tar"), "tar"})
+	if install != 0 && (engine == fishS2 || engine == spero) {
+		e = append(e, requirement{"tar · распаковка " + label, install, onPath("tar"), "tar"})
 	}
 	if install != 0 && engine == cosyVoice {
 		e = append(e,
@@ -391,6 +395,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
+	var speroSynth, speroTrainer bool
 	var dns, vox, voxTrainer, fish, fishTrainer bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
 	for _, c := range missing {
@@ -403,6 +408,10 @@ func installPlan(missing environment) ([]installStep, error) {
 			silero = true
 		case "openvoice":
 			openvoice = true
+		case "spero-1":
+			speroSynth = true
+		case "spero-1-trainer":
+			speroTrainer = true
 		case "fish-s2-pro":
 			fish = true
 		case "fish-s2-pro-trainer":
@@ -453,6 +462,18 @@ func installPlan(missing environment) ([]installStep, error) {
 	if openvoice {
 		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})
 		encoder = false
+	}
+	if speroSynth {
+		steps = append(steps, installStep{"Подготовить Spero-1 и Qwen3-TTS 1.7B Base", func(ctx context.Context) error { _, err := models.PrepareSpero(ctx); return err }})
+	}
+	if speroTrainer {
+		steps = append(steps, installStep{"Подготовить Spero-1 для GPU и LoRA", func(ctx context.Context) error {
+			if models.TrainingGPU(ctx) {
+				ctx = models.WithDevice(ctx, models.GPU)
+			}
+			_, err := models.PrepareSpero(ctx)
+			return err
+		}})
 	}
 	if fish {
 		steps = append(steps, installStep{"Подготовить Fish S2 Pro для озвучки", func(ctx context.Context) error { _, err := models.PrepareFish(ctx); return err }})

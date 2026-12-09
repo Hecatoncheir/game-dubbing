@@ -28,6 +28,7 @@ type cosyWorker struct {
 	output     io.ReadCloser
 	replies    *json.Decoder
 	trackedPID *atomic.Int64
+	qwenLog    *qwenTrainingOutput
 }
 
 type cosyPIDKey struct{}
@@ -38,6 +39,7 @@ func TrackCosyPID(ctx context.Context, pid *atomic.Int64) context.Context {
 }
 
 type cosyRequest struct {
+	Voice      string `json:"voice,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
 	Reference  string `json:"reference"`
 	Text       string `json:"text"`
@@ -57,6 +59,9 @@ func (c *CosyRuntime) Close() {
 	_ = w.cmd.Cancel()
 	_ = w.input.Close()
 	_ = w.cmd.Wait()
+	if w.qwenLog != nil {
+		w.qwenLog.flush()
+	}
 	if w.trackedPID != nil {
 		w.trackedPID.CompareAndSwap(int64(w.cmd.Process.Pid), 0)
 	}
@@ -93,6 +98,11 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 	cmd := exec.CommandContext(ctx, filepath.Join(c.env, "bin/python"), "-u", "-c", c.script(false), "serve", filepath.Join(c.root, "weights"), device.String(), strconv.FormatUint(budget, 10))
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = activity.Stderr(ctx)
+	var qwenLog *qwenTrainingOutput
+	if c.speroSource != "" && activity.Enabled(ctx) {
+		qwenLog = &qwenTrainingOutput{ctx: ctx}
+		cmd.Stderr = qwenLog
+	}
 	platform.CommandGroup(cmd, true)
 	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()
@@ -114,7 +124,7 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 	if tracked != nil {
 		tracked.Store(int64(cmd.Process.Pid))
 	}
-	c.runner = &cosyWorker{cmd: cmd, input: input, output: output, replies: json.NewDecoder(output), trackedPID: tracked}
+	c.runner = &cosyWorker{cmd: cmd, input: input, output: output, replies: json.NewDecoder(output), trackedPID: tracked, qwenLog: qwenLog}
 	return nil
 }
 

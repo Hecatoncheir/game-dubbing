@@ -50,6 +50,9 @@ func (m *lineMemory) sample(ctx context.Context, phase string) {
 func (m *lineMemory) write(ctx context.Context, phase string) {
 	pid := int(m.cosyPID.Load())
 	label := "cosyvoice"
+	if engineFrom(ctx) == spero {
+		label = "spero-1"
+	}
 	if engineFrom(ctx) == fishS2 {
 		label = "fish-s2-pro"
 	}
