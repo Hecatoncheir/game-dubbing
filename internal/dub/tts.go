@@ -74,7 +74,7 @@ func withEngine(ctx context.Context, e ttsEngine) context.Context {
 func engineFrom(ctx context.Context) ttsEngine {
 	engine, ok := ctx.Value(engineKey{}).(ttsEngine)
 	if !ok {
-		return spero
+		return fishS2
 	}
 	return engine
 }

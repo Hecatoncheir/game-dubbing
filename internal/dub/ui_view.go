@@ -192,6 +192,9 @@ func (m *dashboard) pageLines() []string {
 		return m.reviewLines()
 	case envPage:
 		rows := []string{paint(accent, "Окружение")}
+		if m.env == nil {
+			return wrapRows(append(rows, "Enter или R — проверить выбранный движок."), m.bodyWidth())
+		}
 		// Недостающие компоненты идут первыми, чтобы предложение установки было видно сразу.
 		for _, ready := range []bool{false, true} {
 			for _, c := range m.env {
@@ -296,7 +299,9 @@ func (m *dashboard) View() string {
 		keys = "↑↓ этап   Enter запустить   Esc назад   Tab окружение   Q выход"
 	case envPage:
 		keys = "↑↓ список   R проверить   Esc игры   Q выход"
-		if len(m.env.missing(everything)) > 0 {
+		if m.env == nil {
+			keys = "Enter проверить   Esc игры   Q выход"
+		} else if len(m.env.missing(everything)) > 0 {
 			keys = "Enter подготовить   " + keys
 		}
 	case problemPage:

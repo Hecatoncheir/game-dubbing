@@ -138,7 +138,7 @@ func TestLoRAReuseAcrossEpisodes(t *testing.T) {
 	if err := os.MkdirAll(p.file(p.Paths.Original, "episode-04/new.wav"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, engine := range []ttsEngine{qwenTTS, cosyVoice} {
+	for _, engine := range []ttsEngine{qwenTTS, cosyVoice, fishS2} {
 		p.engine = engine
 		ctx := withEngine(context.Background(), engine)
 		if err := p.indexCorpora(ctx); err == nil {

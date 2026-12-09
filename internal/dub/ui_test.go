@@ -93,6 +93,46 @@ func TestConfirmInstallation(t *testing.T) {
 	}
 }
 
+func TestChooseEngineBeforeChecking(t *testing.T) {
+	for _, keys := range [][]string{{"t", "Е", "T"}, {"tЕT"}} {
+		p := newProfile(t.TempDir())
+		p.Package = packageSpec{Archive: "audio.zip", Tree: "ready"}
+		old := library{games: []gameEntry{{root: p.root, profile: p}}, env: environment{{name: "Старый движок"}}}
+		m := &dashboard{ctx: context.Background(), library: old, engine: spero, page: stagesPage}
+		for _, k := range keys {
+			_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+			if cmd != nil || m.loading || m.env != nil {
+				t.Fatal("переключение запустило проверку или сохранило состояние прежнего движка")
+			}
+		}
+		if m.engine != sileroTTS {
+			t.Fatalf("выбран %v", m.engine)
+		}
+		if cmd := m.open(); cmd == nil || !m.loading || m.pendingStage != "pack" || m.live != nil {
+			t.Fatal("Enter должен сначала проверить окончательный выбор")
+		}
+		if cmd := m.open(); cmd != nil {
+			t.Fatal("началась повторная проверка")
+		}
+		checked := library{games: old.games, env: environment{}}
+		if cmd := m.afterScan(checked); cmd == nil || m.live == nil || m.pendingStage != "" {
+			t.Fatal("выбранный этап должен запуститься после успешной проверки")
+		}
+		m.live.cancel()
+	}
+}
+
+func TestCancelStageDuringEngineCheck(t *testing.T) {
+	p := newProfile(t.TempDir())
+	p.Package = packageSpec{Archive: "audio.zip", Tree: "ready"}
+	m := &dashboard{ctx: context.Background(), page: stagesPage, library: library{games: []gameEntry{{root: p.root, profile: p}}}}
+	m.open()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd := m.afterScan(m.library); cmd != nil || m.live != nil || m.pendingStage != "" {
+		t.Fatal("отменённый этап запустился после проверки")
+	}
+}
+
 func TestMenuImportsSubtitlesBeforeCheckingChat(t *testing.T) {
 	dir := t.TempDir()
 	p := &profile{root: dir, spec: spec{

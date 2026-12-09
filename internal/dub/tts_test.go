@@ -20,7 +20,7 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		device models.Device
 	}{
 		{[]string{"--tts=spero-1"}, spero, models.CosyAuto},
-		{nil, spero, models.CosyAuto},
+		{nil, fishS2, models.CosyAuto},
 		{[]string{"--tts=fish-s2-pro"}, fishS2, models.CosyAuto},
 		{[]string{"--tts=voxcpm2"}, voxCPM, models.CosyAuto},
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
@@ -40,15 +40,14 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		}
 	}
 	m := dashboard{ctx: ctx, engine: engineFrom(ctx), startupPrompt: true}
-	lib := library{env: environment{{"Spero-1", speech, false, "spero-1"}}}
-	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Spero-1") {
+	lib := library{env: environment{{"Fish Audio S2 Pro", speech, false, "fish-s2-pro"}}}
+	if cmd := m.afterScan(lib); cmd != nil || m.page != installPage || len(m.steps) != 1 || !strings.Contains(m.steps[0].label, "Fish") {
 		t.Fatal("установка выбранной модели требует подтверждения", m.page, m.steps)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	for _, want := range []ttsEngine{cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2, spero} {
-		m.loading = false
+	for _, want := range []ttsEngine{spero, cosyVoice, qwenTTS, sileroTTS, voxCPM, fishS2} {
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Е")})
-		if cmd == nil || engineFrom(m.selection()) != want {
+		if cmd != nil || m.loading || engineFrom(m.selection()) != want {
 			t.Fatal("движок меню не сменился", want)
 		}
 	}

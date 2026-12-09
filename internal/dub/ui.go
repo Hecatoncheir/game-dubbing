@@ -81,9 +81,12 @@ func scanLibrary(ctx context.Context) tea.Msg {
 func (m *dashboard) switchEngine() {
 	current := ""
 	if m.page == stagesPage {
-		current = m.availableStages()[m.stage].id
+		if items := m.availableStages(); m.stage < len(items) {
+			current = items[m.stage].id
+		}
 	}
 	m.engine = (m.engine + 1) % engineCount
+	m.env = nil
 	if m.defaultDevice || m.device == models.CosyAuto {
 		m.defaultDevice = true
 		m.device = m.engine.defaultDevice()
@@ -178,6 +181,7 @@ type dashboard struct {
 	notice              string
 	failed              bool
 	recheckNeeds        needs
+	pendingStage        string
 	steps               []installStep
 	send                func(tea.Msg)
 	live                *liveJob
@@ -370,6 +374,14 @@ func (m *dashboard) open() tea.Cmd {
 		}
 		m.page, m.stage, m.scroll = stagesPage, 0, 0
 	case stagesPage:
+		items := m.availableStages()
+		if m.stage >= len(items) {
+			return nil
+		}
+		if m.env == nil {
+			m.pendingStage = items[m.stage].id
+			return m.scan()
+		}
 		return m.start()
 	case upgradePage:
 		return m.startUpgrade()
@@ -379,6 +391,9 @@ func (m *dashboard) open() tea.Cmd {
 		}
 		return m.openFolder()
 	case envPage:
+		if m.env == nil {
+			return m.scan()
+		}
 		if missing := m.env.missing(everything); len(missing) > 0 {
 			m.offer(missing)
 		}
@@ -445,6 +460,8 @@ func (m *dashboard) selectAfterRefresh(l library) {
 }
 
 func (m *dashboard) afterScan(msg library) tea.Cmd {
+	pending := m.pendingStage
+	m.pendingStage = ""
 	m.selectAfterRefresh(msg)
 	if msg.err != nil {
 		m.recheckNeeds = 0
@@ -453,6 +470,11 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 	}
 	if m.preparedRoot != "" && m.live == nil {
 		m.finishPreparation()
+	}
+	if pending != "" && m.page == stagesPage {
+		if items := m.availableStages(); m.stage < len(items) && items[m.stage].id == pending {
+			return m.start()
+		}
 	}
 	if m.startupPrompt {
 		m.startupPrompt = false
@@ -657,14 +679,22 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.page == reviewPage || m.page == reviewLinePage {
 			return m, m.reviewKey(key)
 		}
-		if m.loading && (m.resume != nil || m.recheckNeeds != 0) {
+		if m.loading && (m.resume != nil || m.recheckNeeds != 0 || m.pendingStage != "") {
 			switch key {
 			case "q", "й", "ctrl+c":
 				return m, tea.Quit
 			case "esc":
-				m.resume, m.recheckNeeds = nil, 0
+				m.resume, m.recheckNeeds, m.pendingStage = nil, 0, ""
 				m.notice = "Операция остановлена"
 			}
+			return m, nil
+		}
+		// Терминал может прислать несколько быстрых нажатий T одним сообщением.
+		if key != "" && strings.Trim(key, "tTеЕ") == "" && !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
+			for range msg.Runes {
+				m.switchEngine()
+			}
+			m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
 			return m, nil
 		}
 		switch key {
@@ -684,12 +714,6 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.page = gamesPage
 			}
 			m.scroll = 0
-		case "t", "T", "е", "Е":
-			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
-				m.switchEngine()
-				m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
-				return m, m.scan()
-			}
 		case "d", "D", "в", "В":
 			if !m.loading && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
 				m.defaultDevice = false
@@ -729,6 +753,9 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.page = envPage
 				}
 				m.scroll = 0
+				if m.page == envPage && m.env == nil && !m.loading {
+					return m, m.scan()
+				}
 			}
 		case " ":
 			if m.page == folderPage && !m.loading {
@@ -804,11 +831,11 @@ const cliHelp = `Озвучка игр
                                             Показать готовность профиля
   go run main.go вход.wav выход.wav --text "Русская реплика"
 
-По умолчанию Spero-1 озвучивает на GPU и переходит на CPU при нехватке видеопамяти.
+По умолчанию Fish S2 Pro использует готовую LoRA персонажа и образец голоса из оригинальной реплики.
+Если адаптера ещё нет, Fish озвучивает по образцу. Синтез идёт на GPU с переходом на CPU при нехватке видеопамяти.
 Для Qwen3-TTS и Silero по умолчанию выбран гибридный режим с синтезом на CPU.
 Перед командой можно указать --device cosy-auto, --device hybrid, --device cpu или --device gpu.
-Fish S2 Pro получает оригинальную реплику, её расшифровку, пометки подачи и готовую LoRA персонажа.
-Перед командой можно указать --tts spero-1, --tts fish-s2-pro, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
+Перед командой можно указать --tts fish-s2-pro, --tts spero-1, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
 В меню T переключает движок синтеза, D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,
