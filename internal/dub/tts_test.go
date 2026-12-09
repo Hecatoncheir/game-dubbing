@@ -51,6 +51,8 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		if m.page != enginePage || engineChoices[m.engineIndex] != m.engine {
 			t.Fatal("список не открылся на действующем движке")
 		}
+		m.inventory.items[want] = engineDisk{files: true, ready: true}
+		m.Update(m.inventory)
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('1' + i)}})
 		if cmd != nil || m.loading || engineFrom(m.selection()) != want {
 			t.Fatal("не применён выбор", want)

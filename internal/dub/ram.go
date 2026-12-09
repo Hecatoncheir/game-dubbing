@@ -138,6 +138,18 @@ func checkRAM(ctx context.Context, info string, record bool) error {
 
 // Контроль ОЗУ независим от опроса nvidia-smi и действует также при работе на CPU.
 func withRAM(ctx context.Context, work func(context.Context) error) error {
+	return withStageRAM(ctx, "render", work)
+}
+
+func withStageRAM(ctx context.Context, stage string, work func(context.Context) error) error {
+	switch stage {
+	case "render", "build", "lora", improveStage, "adapt":
+		lease, err := models.EngineLease(engineFrom(ctx).id(), false)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
 	return resumeOnRAM(ctx, func() string { return readValue("/proc/meminfo") }, time.Second, work)
 }
 

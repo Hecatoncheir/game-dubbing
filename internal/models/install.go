@@ -22,6 +22,9 @@ func modelWeightReady(ctx context.Context, path, checksum string) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
+	if ctx.Value(presenceKey{}) == true {
+		return info.Size() > 0
+	}
 	key := path + ":" + checksum
 	if previous, ok := checkedWeights.Load(key); ok {
 		old := previous.(os.FileInfo)

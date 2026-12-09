@@ -103,8 +103,16 @@ func (m *dashboard) selectEngine(engine ttsEngine) {
 }
 
 func (m *dashboard) closeEngineMenu(confirm bool) {
+	if m.pendingEngine != nil {
+		m.notice = ""
+	}
+	m.pendingEngine = nil
+	if m.inventoryCancel != nil {
+		m.inventoryCancel()
+		m.inventoryCancel = nil
+	}
 	m.page, m.scroll = m.engineBack, m.engineBackScroll
-	if confirm && engineChoices[m.engineIndex] != m.engine {
+	if confirm {
 		m.selectEngine(engineChoices[m.engineIndex])
 		m.notice, m.failed = "Движок озвучки · "+m.engine.String(), false
 	}
@@ -173,18 +181,23 @@ const (
 	upgradePage
 	preparePage
 	enginePage
+	engineRemovePage
 )
 
 type dashboard struct {
-	ctx                           context.Context
-	device                        models.Device
-	defaultDevice                 bool
-	engine                        ttsEngine
-	engineIndex, engineBackScroll int
-	engineBack                    screen
-	startupPrompt                 bool
-	installScope                  needs
-	pendingPreview                func() tea.Cmd
+	ctx                                         context.Context
+	device                                      models.Device
+	defaultDevice                               bool
+	engine                                      ttsEngine
+	engineIndex, engineBackScroll               int
+	engineBack                                  screen
+	inventory                                   *engineInventory
+	pendingEngine                               *ttsEngine
+	inventoryCancel                             context.CancelFunc
+	inventoryReady, removeFiles, removeAdapters bool
+	startupPrompt                               bool
+	installScope                                needs
+	pendingPreview                              func() tea.Cmd
 	library
 	page, back          screen
 	game, stage, scroll int
@@ -523,6 +536,9 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 			return m.start()
 		}
 	}
+	if m.page == enginePage {
+		return m.inspectEngines()
+	}
 	return nil
 }
 
@@ -568,6 +584,14 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.problem(msg.err)
 			}
 		}
+	case *engineInventory:
+		if m.inventory == msg {
+			m.inventoryReady = true
+			if m.pendingEngine != nil && m.page == enginePage {
+				m.engineIndex = slices.Index(engineChoices[:], *m.pendingEngine)
+				return m, m.chooseEngine()
+			}
+		}
 	case scanUpdate:
 		if m.loading {
 			m.startup.scanUpdate = msg
@@ -602,6 +626,10 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if j.quit {
 			return m, tea.Quit
+		}
+		if j.operation == "remove-engine" && msg.err == nil {
+			m.live, m.notice, m.failed = nil, msg.label+" · готово", false
+			m.env = nil
 		}
 		if j.operation == "prepare" {
 			if msg.err == nil && !j.stopping {
@@ -655,6 +683,10 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.navigate(key) {
+			if m.page == enginePage {
+				m.pendingEngine = nil
+				m.notice = ""
+			}
 			return m, nil
 		}
 		switch key {
@@ -703,10 +735,30 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.page == engineRemovePage {
+			if key == "ctrl+c" {
+				return m, tea.Quit
+			}
+			return m, m.engineRemoveKey(key)
+		}
 		if m.page == enginePage {
 			switch key {
 			case "enter", "right":
-				m.closeEngineMenu(true)
+				return m, m.chooseEngine()
+			case "x", "X", "ч", "Ч", "delete":
+				if m.inventoryReady {
+					item := m.inventory.items[engineChoices[m.engineIndex]]
+					if item.err != nil {
+						m.problem(item.err)
+						return m, nil
+					}
+					if item.files || item.records > 0 {
+						m.page, m.scroll = engineRemovePage, 0
+						m.removeFiles, m.removeAdapters = item.files, !item.files && item.records > 0
+					} else {
+						m.notice = "У движка нет установленных файлов и LoRA"
+					}
+				}
 			case "esc", "left", "t", "T", "е", "Е":
 				m.closeEngineMenu(false)
 			case "q", "й", "ctrl+c":
@@ -714,7 +766,7 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				if len(key) == 1 && key[0] >= '1' && int(key[0]-'1') < len(engineChoices) {
 					m.engineIndex = int(key[0] - '1')
-					m.closeEngineMenu(true)
+					return m, m.chooseEngine()
 				}
 			}
 			return m, nil
@@ -723,7 +775,7 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.engineIndex = slices.Index(engineChoices[:], m.engine)
 			m.engineBack, m.engineBackScroll = m.page, m.scroll
 			m.page, m.scroll = enginePage, 0
-			return m, nil
+			return m, m.inspectEngines()
 		}
 		switch key {
 		case "q", "й", "ctrl+c":

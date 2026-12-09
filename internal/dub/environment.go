@@ -591,6 +591,11 @@ func prepareGigaChat(ctx context.Context, startingServer bool) error {
 }
 
 func runInstall(ctx context.Context, steps []installStep) error {
+	lease, err := models.EngineLease(engineFrom(ctx).id(), false)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	for i, s := range steps {
 		if err := nextUnit(ctx); err != nil {
 			return err

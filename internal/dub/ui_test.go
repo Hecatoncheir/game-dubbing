@@ -101,7 +101,14 @@ func TestChooseEngineBeforeChecking(t *testing.T) {
 		m := &dashboard{ctx: context.Background(), library: old, engine: fishS2, page: stagesPage}
 		press := func(msg tea.KeyMsg) {
 			t.Helper()
-			if _, cmd := m.Update(msg); cmd != nil || m.loading {
+			_, cmd := m.Update(msg)
+			if m.page == enginePage && !m.inventoryReady && cmd != nil {
+				// Список загружает сведения о файлах в фоне, не блокируя навигацию.
+				m.inventory.items[omniVoice] = engineDisk{files: true, ready: true}
+				m.Update(m.inventory)
+				return
+			}
+			if cmd != nil || m.loading {
 				t.Fatal("выбор запустил проверку")
 			}
 		}

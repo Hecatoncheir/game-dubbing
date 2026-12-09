@@ -21,7 +21,7 @@ import (
 )
 
 func runAllGames(ctx context.Context, dir, stage string) error {
-	return withRAM(ctx, func(ctx context.Context) error { return processGames(ctx, dir, stage) })
+	return withStageRAM(ctx, stage, func(ctx context.Context) error { return processGames(ctx, dir, stage) })
 }
 
 func processGames(ctx context.Context, dir, stage string) error {
@@ -448,7 +448,7 @@ func qwenTake(ctx context.Context, dir string, frames int, synthesize func(path 
 }
 
 func processGame(ctx context.Context, root, stage, steam string) error {
-	return withRAM(ctx, func(ctx context.Context) error { return processProfile(ctx, root, stage, steam) })
+	return withStageRAM(ctx, stage, func(ctx context.Context) error { return processProfile(ctx, root, stage, steam) })
 }
 
 func processProfile(ctx context.Context, root, stage, steam string) error {

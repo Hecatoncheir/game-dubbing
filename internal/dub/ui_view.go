@@ -178,6 +178,8 @@ func (m *dashboard) pageLines() []string {
 		return m.startup.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	switch m.page {
+	case engineRemovePage:
+		return m.engineRemoveLines()
 	case enginePage:
 		return listPage([]string{paint(accent, "Движок озвучки")}, len(engineChoices), m.engineIndex, m.bodyWidth(), m.bodyHeight(), func(i int) string {
 			e := engineChoices[i]
@@ -188,7 +190,7 @@ func (m *dashboard) pageLines() []string {
 			if e == m.engine {
 				name += "  ✓"
 			}
-			return name
+			return name + " · " + m.engineStatus(e)
 		})
 	case preparePage:
 		return m.steamLines()
@@ -337,10 +339,12 @@ func (m *dashboard) View() string {
 	}
 	switch m.page {
 	case enginePage:
-		keys = fmt.Sprintf("↑↓ или j/k · Enter выбрать · 1–%d сразу · Esc назад", len(engineChoices))
+		keys = "↑↓ или j/k · Enter или цифра выбрать · X удалить · Esc назад"
 		if w < 62 {
-			keys = "↑↓ · Enter · цифра · Esc"
+			keys = "↑↓ · Enter выбор · X удалить · Esc"
 		}
+	case engineRemovePage:
+		keys = "1/2 отметить · Enter удалить · Esc отмена"
 	case preparePage:
 		keys = "↑↓ игра · Enter выбрать · R обновить · Esc назад"
 	case upgradePage:
