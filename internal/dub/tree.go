@@ -65,6 +65,12 @@ func (p *profile) treeEntries(ctx context.Context) ([]treeEntry, error) {
 		if err != nil {
 			return err
 		}
+		if temporaryPackagePath(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		name := filepath.ToSlash(rel)
 		key := strings.ToLower(name)
 		if !localPath(name) || seen[key] {
@@ -101,36 +107,36 @@ func (p *profile) packTree(ctx context.Context, z *zip.Writer) (archivePlan, int
 	if err != nil {
 		return archivePlan{}, 0, err
 	}
+	plan := archivePlan{packageSpec: p.Package, lines: len(p.Lines)}
+	included := make([]treeEntry, 0, len(entries))
 	hashes := make([]string, 0, len(entries))
 	buf := make([]byte, 128<<10)
 	for i, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return archivePlan{}, 0, err
+			return plan, 0, err
 		}
-		h := sha256.New()
-		var dst io.Writer = h
 		if z != nil {
 			activity.Step(ctx, packStage, i, len(entries), entry.Name)
-			header := zip.FileHeader{Name: entry.Name, Method: zip.Deflate}
-			header.SetMode(entry.Mode.Perm() | (entry.Mode & os.ModeDir))
-			w, err := z.CreateHeader(&header)
-			if err != nil {
-				return archivePlan{}, 0, err
-			}
-			dst = io.MultiWriter(w, h)
 		}
-		if entry.Mode.IsDir() {
+		hash, err := p.packTreeEntry(ctx, z, entry, buf)
+		if plan.skipInvalid(entry.Name, err) {
 			continue
 		}
-		if err = copyTreeFile(ctx, p.file(p.Package.Tree, entry.Name), dst, buf); err != nil {
-			return archivePlan{}, 0, err
+		if err != nil {
+			return plan, 0, err
 		}
-		hashes = append(hashes, fmt.Sprintf("%x", h.Sum(nil)))
+		included = append(included, entry)
+		if !entry.Mode.IsDir() {
+			hashes = append(hashes, hash)
+		}
 	}
-	plan := archivePlan{packageSpec: p.Package, input: signature("tree-v1", p.Package, entries, hashes), lines: len(p.Lines)}
+	if len(hashes) == 0 {
+		return plan, 0, fmt.Errorf("нет готовых файлов для упаковки в %s", p.Package.Tree)
+	}
+	plan.input = signature("tree-v1", p.Package, included, hashes)
 	if p.Package.Tree == p.Paths.Translate {
-		names := make(map[string]bool, len(entries))
-		for _, entry := range entries {
+		names := make(map[string]bool, len(included))
+		for _, entry := range included {
 			names[entry.Name] = true
 		}
 		plan.lines = 0
@@ -143,12 +149,42 @@ func (p *profile) packTree(ctx context.Context, z *zip.Writer) (archivePlan, int
 	return plan, len(entries), nil
 }
 
-func copyTreeFile(ctx context.Context, path string, w io.Writer, buf []byte) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
+func (p *profile) packTreeEntry(ctx context.Context, z *zip.Writer, entry treeEntry, buf []byte) (string, error) {
+	var f *os.File
+	if !entry.Mode.IsDir() {
+		var err error
+		f, err = os.Open(p.file(p.Package.Tree, entry.Name))
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		if strings.EqualFold(filepath.Ext(entry.Name), ".wav") {
+			if err := validateArchiveWAVFile(ctx, f); err != nil {
+				return "", err
+			}
+		}
 	}
-	defer f.Close()
+	h := sha256.New()
+	var dst io.Writer = h
+	if z != nil {
+		header := zip.FileHeader{Name: entry.Name, Method: zip.Deflate}
+		header.SetMode(entry.Mode.Perm() | (entry.Mode & os.ModeDir))
+		w, err := z.CreateHeader(&header)
+		if err != nil {
+			return "", err
+		}
+		dst = io.MultiWriter(w, h)
+	}
+	if f == nil {
+		return "", nil
+	}
+	if err := copyTreeFile(ctx, f, dst, buf); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func copyTreeFile(ctx context.Context, f *os.File, w io.Writer, buf []byte) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

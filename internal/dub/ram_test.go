@@ -3,12 +3,14 @@ package dub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/models"
 )
 
 const enoughRAM = "MemTotal: 33554432 kB\nMemAvailable: 8388608 kB\n"
@@ -132,5 +134,40 @@ func TestFishStartupRAMRespectsDesktopReserve(t *testing.T) {
 	info = "MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n"
 	if err := checkFishStartupRAM(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFishRecoveryWaitsForColdStart(t *testing.T) {
+	t.Setenv(ramReserveEnv, "4096")
+	for _, tc := range []struct {
+		device    models.Device
+		targetGiB int
+	}{{models.GPU, 12}, {models.CPU, 14}} {
+		t.Run(tc.device.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			// Внешняя операция может работать в автоматическом режиме, а Fish — на CPU.
+			ctx = models.WithDevice(ctx, models.CosyAuto)
+			attempts := 0
+			var reads atomic.Int32
+			read := func() string {
+				kib := tc.targetGiB * 1024 * 1024
+				if reads.Add(1) < 8 {
+					kib-- // Общий порог восстановления уже пройден.
+				}
+				return fmt.Sprintf("MemTotal: 33554432 kB\nMemAvailable: %d kB\n", kib)
+			}
+			err := resumeOnRAM(ctx, read, time.Millisecond, func(ctx context.Context) error {
+				attempts++
+				err := checkFishStartupRAM(models.WithDevice(ctx, tc.device))
+				if err != nil {
+					return fmt.Errorf("реплика: %w", err)
+				}
+				return nil
+			})
+			if err != nil || attempts != 2 {
+				t.Fatalf("попыток %d, ошибка %v", attempts, err)
+			}
+		})
 	}
 }

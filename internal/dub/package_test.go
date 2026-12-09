@@ -110,8 +110,11 @@ func TestPartialBankAndOverlappingScene(t *testing.T) {
 		{Target: "used.bank", Format: "fmod-fsb5-vorbis", Samples: map[string]string{"first": "one", "second": "two"}, Timelines: map[string]timelineSpec{"dialog": scene}},
 		{Target: "other.bank", Format: "fmod-fsb5-vorbis", Timelines: map[string]timelineSpec{"unused": {Original: "absent.wav", Clips: []timelineClip{{Line: "two", End: 1}}}}},
 	}
+	if err := atomicWrite(p.file(p.Paths.Translate, "two.wav"), testPCM(1, 1, 2)[:45]); err != nil {
+		t.Fatal(err)
+	}
 	if needed(p, "pack") != 0 {
-		t.Fatal("для пустой выборки запрошен кодировщик")
+		t.Fatal("для повреждённой записи запрошен кодировщик")
 	}
 	for path, data := range map[string][]byte{p.file(p.Paths.Translate, "one.wav"): testPCM(1, 7, 8, 9), p.file(p.Paths.Original, "scene.wav"): testPCM(1, 1, 2, 3, 4, 5, 6)} {
 		if err := atomicWrite(path, data); err != nil {
@@ -119,7 +122,11 @@ func TestPartialBankAndOverlappingScene(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	plan, err := p.archivePlan(ctx, nil)
+	verified := map[string]lineState{"two": {State: "ready", Audio: "old-checksum"}}
+	plan, err := p.archivePlan(ctx, verified)
+	if len(plan.skipped) != 1 || !strings.Contains(plan.skipped[0], "two.wav") {
+		t.Fatal("пропуск повреждённого WAV должен быть виден", plan.skipped)
+	}
 	if err != nil || len(plan.Files) != 1 || plan.Files[0].Target != "used.bank" || plan.workUnits() != 3 || len(plan.Files[0].Samples) != 1 || plan.Files[0].Samples["first"] != "one" {
 		t.Fatal(plan, err)
 	}
@@ -132,5 +139,63 @@ func TestPartialBankAndOverlappingScene(t *testing.T) {
 	}
 	if !strings.Contains(archiveLabel(plan.status(2)), "част") {
 		t.Fatal("нет отметки о частичной озвучке")
+	}
+}
+
+func TestArchiveSkipsInvalidWAVsAndTemporaryFiles(t *testing.T) {
+	for _, tree := range []string{"", "translate", "install"} {
+		t.Run("tree="+tree, func(t *testing.T) {
+			p := newProfile(t.TempDir())
+			p.Package = packageSpec{Archive: "dub.zip", Tree: tree}
+			dir := p.Paths.Translate
+			if tree != "" {
+				dir = tree
+			}
+			good := testPCM(2, 1, 2, 3, 4)
+			for id, data := range map[string][]byte{"ep/good": good, "ep/empty": {}, "ep/bad": []byte("не WAV"), "ep/truncated": good[:len(good)-2], "ep/.dub-12345/synth": good} {
+				if err := atomicWrite(p.file(dir, id+".wav"), data); err != nil {
+					t.Fatal(err)
+				}
+				p.Lines = append(p.Lines, lineSpec{ID: id})
+				if tree == "" {
+					p.Package.Files = append(p.Package.Files, packedFile{Format: "wav", Target: id + ".wav", Line: id})
+				}
+			}
+			if err := atomicWrite(p.file(dir, "ep/.write-1234"), good); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if err := p.pack(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			path := p.file(p.Paths.Dist, p.Package.Archive)
+			z, err := zip.OpenReader(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, f := range z.File {
+				if !f.FileInfo().IsDir() {
+					names = append(names, f.Name)
+				}
+			}
+			z.Close()
+			if len(names) != 1 || names[0] != "ep/good.wav" {
+				t.Fatal(names)
+			}
+			before, err := fileDigest(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(p.file(dir, "ep/good.wav")); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.pack(ctx, ""); err == nil {
+				t.Fatal("опубликован пустой архив")
+			}
+			if got, err := fileDigest(path); err != nil || got != before {
+				t.Fatal("потерян прежний ZIP", err)
+			}
+		})
 	}
 }

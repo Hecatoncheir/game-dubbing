@@ -71,6 +71,23 @@ func measuredRAM(info string) (capacity, uint64, error) {
 	return m, reserve, err
 }
 
+type fishStartupRAMError struct {
+	need, reserve, available uint64
+}
+
+func (e *fishStartupRAMError) Error() string {
+	return fmt.Sprintf("%v: загрузка Fish S2 Pro требует %s сверх резерва рабочего стола %s, доступно %s", errLowRAM, readableSize(e.need), readableSize(e.reserve), readableSize(e.available))
+}
+
+func (e *fishStartupRAMError) Unwrap() error { return errLowRAM }
+
+func fishStartupHeadroom(ctx context.Context) uint64 {
+	if models.DeviceFrom(ctx).Speech() == models.CPU {
+		return 10 * 1024 * mib
+	}
+	return 8 * 1024 * mib
+}
+
 // Холодная загрузка кодека и весов Fish требует запаса до первого замера
 // работающего синтезатора. Заполненный файловый кеш учтён в MemAvailable.
 func checkFishStartupRAM(ctx context.Context) error {
@@ -82,15 +99,12 @@ func checkFishStartupRAM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	need := uint64(8 * 1024 * mib)
-	if models.DeviceFrom(ctx).Speech() == models.CPU {
-		need = 10 * 1024 * mib
-	}
+	need := fishStartupHeadroom(ctx)
 	if m.total < reserve+need {
 		return fmt.Errorf("%w: для холодной загрузки Fish S2 Pro с резервом рабочего стола требуется %s, установлено %s", errRAM, readableSize(reserve+need), readableSize(m.total))
 	}
 	if m.available < reserve+need {
-		return fmt.Errorf("%w: загрузка Fish S2 Pro требует %s сверх резерва рабочего стола %s, доступно %s", errLowRAM, readableSize(need), readableSize(reserve), readableSize(m.available))
+		return &fishStartupRAMError{need: need, reserve: reserve, available: m.available}
 	}
 	return nil
 }
@@ -165,7 +179,12 @@ func resumeOnRAM(ctx context.Context, read func() string, poll time.Duration, wo
 			pause = poll
 		}
 		activity.Printf(ctx, "%v. Ожидаю восстановления ОЗУ для продолжения\n", err)
-		if err := waitAfterRAM(ctx, read, poll, pause); err != nil {
+		var headroom uint64
+		var fish *fishStartupRAMError
+		if errors.As(err, &fish) {
+			headroom = fish.need
+		}
+		if err := waitAfterRAM(ctx, read, poll, pause, headroom); err != nil {
 			return err
 		}
 		activity.Retryf(ctx, "ОЗУ доступна. Продолжаю с сохранённого места\n")
@@ -178,7 +197,7 @@ func resumeOnRAM(ctx context.Context, read func() string, poll time.Duration, wo
 
 type ramRecoveryKey struct{}
 
-func waitAfterRAM(ctx context.Context, read func() string, poll, pause time.Duration) error {
+func waitAfterRAM(ctx context.Context, read func() string, poll, pause time.Duration, headroom uint64) error {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	var stable time.Time
@@ -191,7 +210,7 @@ func waitAfterRAM(ctx context.Context, read func() string, poll, pause time.Dura
 		if err != nil {
 			return err
 		}
-		target := reserve + min(2048*mib, (m.total-reserve)/4)
+		target := reserve + max(headroom, min(2048*mib, (m.total-reserve)/4))
 		switch {
 		case m.available < target:
 			stable = time.Time{}

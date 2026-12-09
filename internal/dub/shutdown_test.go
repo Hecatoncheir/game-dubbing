@@ -139,7 +139,7 @@ func TestWhisperKilledDuringExit(t *testing.T) {
 func TestInterruptedArchiveKeepsPublishedFile(t *testing.T) {
 	p := shutdownProfile(t)
 	path := p.file(p.Paths.Dist, p.Package.Archive)
-	for name, data := range map[string]string{path: "старый архив", p.file(p.Paths.Translate, "s/one.wav"): "готовый дубль"} {
+	for name, data := range map[string]string{path: "старый архив", p.file(p.Paths.Translate, "s/one.wav"): string(testPCM(1, 32))} {
 		if err := atomicWrite(name, []byte(data)); err != nil {
 			t.Fatal(err)
 		}

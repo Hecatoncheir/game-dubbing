@@ -22,8 +22,9 @@ func TestPackTreeThroughGameCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	first, second := string(testPCM(1, 21)), string(testPCM(1, 32))
 	write("spec.yaml", readyTreeSpec)
-	write("ready/Игра/Audio/one.wav", "звук")
+	write("ready/Игра/Audio/one.wav", first)
 	write("ready/Игра/Scenes/test.bank", "банк")
 	write("translate_text/one.txt", "субтитр")
 	if err := os.MkdirAll(filepath.Join(root, "ready", "empty"), 0755); err != nil {
@@ -59,12 +60,12 @@ func TestPackTreeThroughGameCommand(t *testing.T) {
 		}
 		return files
 	}
-	expected := map[string]string{"empty/": "", "Игра/": "", "Игра/Audio/": "", "Игра/Audio/one.wav": "звук", "Игра/Scenes/": "", "Игра/Scenes/test.bank": "банк"}
+	expected := map[string]string{"empty/": "", "Игра/": "", "Игра/Audio/": "", "Игра/Audio/one.wav": first, "Игра/Scenes/": "", "Игра/Scenes/test.bank": "банк"}
 	if got := list(); !reflect.DeepEqual(got, expected) {
 		t.Fatal(got)
 	}
-	write("ready/Игра/Audio/one.wav", "новая речь")
-	expected["Игра/Audio/one.wav"] = "новая речь"
+	write("ready/Игра/Audio/one.wav", second)
+	expected["Игра/Audio/one.wav"] = second
 	if err := os.Remove(filepath.Join(root, "ready/Игра/Scenes/test.bank")); err != nil {
 		t.Fatal(err)
 	}

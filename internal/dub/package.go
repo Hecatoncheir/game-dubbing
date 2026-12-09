@@ -2,25 +2,56 @@ package dub
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"game-dubbing/internal/activity"
 )
 
 type archivePlan struct {
 	packageSpec
-	input string
-	lines int
+	input   string
+	lines   int
+	skipped []string
+}
+
+// Служебные остатки синтеза и атомарной записи не являются игровыми ресурсами.
+func temporaryPackagePath(path string) bool {
+	for part := range strings.SplitSeq(strings.ToLower(filepath.ToSlash(path)), "/") {
+		if strings.HasSuffix(part, ".tmp") || strings.HasSuffix(part, ".part") || strings.HasSuffix(part, ".partial") || strings.HasSuffix(part, "~") {
+			return true
+		}
+		for _, prefix := range []string{".dub-", ".dispatch-dub-", ".write-", ".package-", ".take-", ".download-"} {
+			if strings.HasPrefix(part, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (plan *archivePlan) skipInvalid(path string, err error) bool {
+	if !errors.Is(err, errInvalidWAV) {
+		return false
+	}
+	plan.skipped = append(plan.skipped, fmt.Sprintf("Пропущен %s · %v", path, err))
+	return true
 }
 
 func (p *profile) selectPackage(has func(string) bool) packageSpec {
 	selected := p.Package
 	selected.Files = nil
 	for _, f := range p.Package.Files {
+		if temporaryPackagePath(f.Target) {
+			continue
+		}
 		if f.Format == "wav" {
 			if has(f.Line) {
 				selected.Files = append(selected.Files, f)
@@ -48,11 +79,20 @@ func (p *profile) selectPackage(has func(string) bool) packageSpec {
 	return selected
 }
 
-// Для предварительной оценки в меню достаточно проверить наличие дублей.
+// Меню и проверка окружения читают заголовки без запуска декодера.
 func (p *profile) availablePackage() packageSpec {
+	seen := map[string]bool{}
 	return p.selectPackage(func(id string) bool {
-		info, err := os.Stat(p.file(p.Paths.Translate, id+".wav"))
-		return err == nil && info.Mode().IsRegular() && info.Size() > 0
+		if ok, found := seen[id]; found {
+			return ok
+		}
+		if temporaryPackagePath(id + ".wav") {
+			return false
+		}
+		path := p.file(p.Paths.Translate, id+".wav")
+		ok := archiveWAVCandidate(path)
+		seen[id] = ok
+		return ok
 	})
 }
 
@@ -61,39 +101,40 @@ func (p *profile) archivePlan(ctx context.Context, verified map[string]lineState
 		plan, _, err := p.packTree(ctx, nil)
 		return plan, err
 	}
+	plan := archivePlan{}
 	inputs := make(map[string]string)
 	for _, l := range p.Lines {
 		if err := ctx.Err(); err != nil {
-			return archivePlan{}, err
+			return plan, err
 		}
-		// inspectLine уже сверил этот WAV с сохранённой контрольной суммой.
-		if state := verified[l.ID]; state.State == "ready" && state.Audio != "" {
-			inputs[l.ID] = state.Audio
+		if temporaryPackagePath(l.ID + ".wav") {
 			continue
 		}
 		wav := p.file(p.Paths.Translate, l.ID+".wav")
-		info, err := os.Stat(wav)
-		if os.IsNotExist(err) {
+		state := verified[l.ID]
+		hash, err := archiveWAVDigest(ctx, wav, state)
+		if os.IsNotExist(err) || plan.skipInvalid(wav, err) {
 			continue
 		}
 		if err != nil {
-			return archivePlan{}, err
-		}
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return archivePlan{}, fmt.Errorf("ожидался непустой WAV: %s", wav)
-		}
-		hash, err := fileDigest(wav)
-		if err != nil {
-			return archivePlan{}, err
+			return plan, err
 		}
 		inputs[l.ID] = hash
 	}
-	selected := p.selectPackage(func(id string) bool { return inputs[id] != "" })
-	if len(selected.Files) == 0 {
-		return archivePlan{}, fmt.Errorf("нет готовых WAV для упаковки в %s", p.Paths.Translate)
+	included := make(map[string]string)
+	plan.packageSpec = p.selectPackage(func(id string) bool {
+		if hash, ok := inputs[id]; ok {
+			included[id] = hash
+			return true
+		}
+		return false
+	})
+	plan.lines = len(included)
+	if plan.lines == 0 {
+		return plan, fmt.Errorf("нет готовых WAV для упаковки в %s", p.Paths.Translate)
 	}
 	bases := map[string]string{}
-	for _, f := range selected.Files {
+	for _, f := range plan.Files {
 		for _, t := range f.Timelines {
 			if _, ok := bases[t.Original]; ok {
 				continue
@@ -105,11 +146,38 @@ func (p *profile) archivePlan(ctx context.Context, verified map[string]lineState
 			bases[t.Original] = h
 		}
 	}
-	input := signature("dispatch-zip-v1", p.Package, inputs)
+	input := signature("dispatch-zip-v1", p.Package, included)
 	if len(bases) > 0 {
-		input = signature("dispatch-timeline-v1", p.Package, inputs, bases)
+		input = signature("dispatch-timeline-v1", p.Package, included, bases)
 	}
-	return archivePlan{selected, input, len(inputs)}, nil
+	plan.input = input
+	return plan, nil
+}
+
+func archiveWAVDigest(ctx context.Context, path string, verified lineState) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("ожидался обычный WAV: %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := validateArchiveWAVFile(ctx, f); err != nil {
+		return "", err
+	}
+	if verified.State == "ready" && verified.Audio != "" {
+		return verified.Audio, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func (plan archivePlan) status(total int) string {
@@ -188,7 +256,11 @@ func (s packageSpec) workUnits() int {
 
 func (p *profile) packedData(ctx context.Context, steam string, f packedFile, track func(int, string)) ([]byte, error) {
 	if f.Format == "wav" {
-		return os.ReadFile(p.file(p.Paths.Translate, f.Line+".wav"))
+		data, err := os.ReadFile(p.file(p.Paths.Translate, f.Line+".wav"))
+		if err != nil {
+			return nil, err
+		}
+		return data, validateArchiveWAV(ctx, bytes.NewReader(data), int64(len(data)))
 	}
 	original, err := p.originalBank(steam, f)
 	if err != nil {
@@ -235,6 +307,11 @@ func (p *profile) packedData(ctx context.Context, steam string, f packedFile, tr
 func (p *profile) pack(ctx context.Context, steam string) error {
 	output := p.file(p.Paths.Dist, p.Package.Archive)
 	plan := archivePlan{packageSpec: p.Package}
+	defer func() {
+		for _, warning := range plan.skipped {
+			activity.Printf(ctx, "%s\n", warning)
+		}
+	}()
 	if plan.Tree == "" || p.Progress.archiveCurrent() {
 		var err error
 		plan, err = p.archivePlan(ctx, nil)

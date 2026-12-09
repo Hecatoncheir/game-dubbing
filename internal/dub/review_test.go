@@ -91,7 +91,8 @@ func reviewFixture(t *testing.T) (*profile, reviewItem, reviewTake) {
 	for _, path := range []string{"translate_text", "translate_text_for_dub", "translate"} {
 		write(path+"/"+id+".txt", "Текущий.\n")
 	}
-	write("translate/"+id+".wav", "готовый")
+	dub := testPCM(1, 17, 24)
+	write("translate/"+id+".wav", string(dub))
 	p, err := readProfile(root, "build")
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +101,7 @@ func reviewFixture(t *testing.T) (*profile, reviewItem, reviewTake) {
 		t.Fatal(err)
 	}
 	s := p.Progress.Lines[id]
-	s.State, s.Audio, s.Words, s.MaxSpeed = "ready", textDigest([]byte("готовый")), textDigest([]byte("Текущий.\n")), 2
+	s.State, s.Audio, s.Words, s.MaxSpeed = "ready", textDigest(dub), textDigest([]byte("Текущий.\n")), 2
 	p.Progress.Lines[id] = s
 	p.summarize()
 	p.Progress.Archive = "ready"

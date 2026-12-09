@@ -235,13 +235,15 @@ func (p *profile) recordCosy(ctx context.Context, reference, text, out, adapter,
 	minimum := uint64(4096 * mib)
 	if p.cosy.Loaded() {
 		minimum = 512 * mib
-	} else if err := waitForSpeechRAM(ctx, 7*1024*mib); err != nil {
-		return err
-	}
-	if engineFrom(ctx) == fishS2 && !p.cosy.Loaded() {
+	} else if engineFrom(ctx) == fishS2 {
+		if err := waitForSpeechRAM(ctx, fishStartupHeadroom(ctx)); err != nil {
+			return err
+		}
 		if err := checkFishStartupRAM(ctx); err != nil {
 			return err
 		}
+	} else if err := waitForSpeechRAM(ctx, 7*1024*mib); err != nil {
+		return err
 	}
 	g, _ := ctx.Value(vramKey{}).(*vramGuard)
 	if g != nil {

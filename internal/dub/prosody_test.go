@@ -194,10 +194,13 @@ func TestPlacePausesWithLimitedTime(t *testing.T) {
 func TestZipContainsOnlyGameTargets(t *testing.T) {
 	p := shutdownProfile(t)
 	wav := p.file(p.Paths.Translate, "s/one.wav")
-	for _, name := range []string{wav, p.file(p.Paths.Translate, "s/one.txt"), p.file(p.Paths.Translate, "s/unused.wav"), p.file(p.Paths.DubText, "s/one.txt")} {
+	for _, name := range []string{p.file(p.Paths.Translate, "s/one.txt"), p.file(p.Paths.Translate, "s/unused.wav"), p.file(p.Paths.DubText, "s/one.txt")} {
 		if err := atomicWrite(name, []byte("звук или рабочий файл")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := atomicWrite(wav, testPCM(1, 123)); err != nil {
+		t.Fatal(err)
 	}
 	if err := p.pack(context.Background(), ""); err != nil {
 		t.Fatal(err)
