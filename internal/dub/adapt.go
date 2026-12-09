@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -73,12 +74,11 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder, wil
 	if err != nil {
 		return lineState{}, err
 	}
-	ref, err := clipDuration(ctx, wav)
-	if err != nil {
-		return lineState{}, err
-	}
 	var text string
 	if willRender {
+		if _, err := clipDuration(ctx, wav); err != nil {
+			return lineState{}, err
+		}
 		spoken, err := subtitleWords(subtitle)
 		if err != nil {
 			return lineState{}, err
@@ -89,7 +89,7 @@ func (p *profile) adaptLine(ctx context.Context, line lineSpec, r *recorder, wil
 		}
 		activity.Printf(ctx, "Текст для %s: «%s»\n", engineFrom(ctx), text)
 	} else {
-		text, err = p.adaptWithVoice(ctx, line, subtitle, wav, ref, r)
+		text, err = p.adaptWithVoice(ctx, line, subtitle, wav, r)
 		if err != nil {
 			return lineState{}, err
 		}
@@ -112,7 +112,12 @@ func subtitleWords(subtitle string) (string, error) {
 	return text, nil
 }
 
-func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, wav string, duration float64, r *recorder) (string, error) {
+func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, wav string, r *recorder) (string, error) {
+	ref, err := probe(ctx, wav)
+	if err != nil {
+		return "", err
+	}
+	duration := ref.seconds()
 	english, err := p.sourceText(line.ID)
 	if err != nil {
 		return "", err
@@ -150,6 +155,19 @@ func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, w
 			return timedPhrase{}, fmt.Errorf("%w: в пробе %s нет слышимого сигнала", errPronunciation, engineFrom(ctx))
 		}
 		take := timedPhrase{text: marked, seconds: float64(len(voice)) / voiceRate}
+		if take.seconds > duration {
+			// Как и при записи в игру, сначала пробуем уместить исходные слова без ускорения.
+			o.naturalOnly, o.english, o.output = true, english, filepath.Join(attempt, "preview-fit.wav")
+			var over *timingOverflow
+			switch err := fit(ctx, path, ref, attempt, o); {
+			case err == nil:
+				take.seconds = duration
+			case errors.As(err, &over):
+				take.seconds = over.needed
+			default:
+				return timedPhrase{}, err
+			}
+		}
 		cached[text] = take
 		return take, nil
 	}

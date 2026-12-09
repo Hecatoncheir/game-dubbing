@@ -423,28 +423,6 @@ func placePauses(ctx context.Context, src pcm16, in, out []span, frames int) (pc
 	return result, true
 }
 
-func fitPhrases(ctx context.Context, src pcm16, original, dub phrasing, ref wavInfo, o options, dir, output string) error {
-	in, out := matchPhrases(original, dub, o.english, o.text, ref.Rate)
-	frames := int(ref.Frames)
-	if len(in) > 1 {
-		if result, ok := placePauses(ctx, src, in, out, frames); ok {
-			return writePCM(output, result)
-		}
-	} else if src.frames() <= frames {
-		stride := 2 * src.channels
-		result := pcm16{src.channels, src.rate, make([]byte, frames*stride)}
-		shift := min(frames-src.frames(), max(0, out[0].start-in[0].start))
-		copy(result.samples[shift*stride:], src.samples)
-		return writePCM(output, result)
-	}
-	// Оставляем несколько миллисекунд затухающего звука возле тихих согласных.
-	if len(in) == 1 {
-		in[0].start = max(0, in[0].start-ref.Rate/125)
-		in[0].end = min(src.frames(), in[0].end+ref.Rate/125)
-	}
-	return writeFittedParts(ctx, src, in, out, balanceSpeech(in, out), ref, o, dir, output)
-}
-
 func writeFittedParts(ctx context.Context, src pcm16, in, out []span, sizes []int, ref wavInfo, o options, dir, output string) error {
 	result := pcm16{src.channels, src.rate, make([]byte, int(ref.Frames)*2*src.channels)}
 	next := out[0].start

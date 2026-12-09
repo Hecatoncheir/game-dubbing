@@ -88,13 +88,52 @@ func TestReviewSpeedMeasuresSpeechAfterRemovingPauses(t *testing.T) {
 	dir := t.TempDir()
 	speed := 1.0
 	o := options{text: "Вот.", english: "Here.", maxSpeed: &speed}
-	ref := wavInfo{Channels: 1, Rate: rate, Frames: rate}
-	err := fitPhrases(context.Background(), src, phrasing{speech: span{2000, 8000}}, phrasing{speech: span{1000, 13000}}, ref, o, dir, filepath.Join(dir, "out.wav"))
+	ref := wavInfo{Channels: 1, Rate: rate, Frames: 10000}
+	o.output = filepath.Join(dir, "out.wav")
+	err := fitNatural(context.Background(), src, phrasing{speech: span{2000, 8000}}, phrasing{speech: span{1000, 13000}}, ref, o, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := float64(12000+2*(rate/125)) / 6000
+	want := 12000.0 / float64(ref.Frames)
 	if speed != want {
 		t.Fatalf("замер %.4f, ожидалось %.4f", speed, want)
+	}
+}
+
+func TestNaturalFitReclaimsOnlyQuietLead(t *testing.T) {
+	const rate = 1000
+	src := pcm16{channels: 2, rate: rate, samples: make([]byte, 1500*4)}
+	// Призвук в левом канале, затем тишина и слово в правом.
+	for i := 10; i < 180; i++ {
+		le.PutUint16(src.samples[4*i:], 200)
+	}
+	for i := 1050; i < 1480; i++ {
+		le.PutUint16(src.samples[4*i+2:], uint16(4000+i))
+	}
+	ref := wavInfo{Rate: rate, Frames: 658}
+	dub := phrasing{speech: span{12, 1478}, pauses: []span{{170, 1050}}}
+	for _, profile := range []bool{false, true} {
+		speed := 1.0
+		o := options{naturalOnly: profile, maxSpeed: &speed, text: "Принято.", output: filepath.Join(t.TempDir(), "out.wav")}
+		if profile {
+			o.timing = &takeTiming{}
+		}
+		if err := fitNatural(context.Background(), src, phrasing{speech: span{0, 550}}, dub, ref, o, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readWave(o.output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if speed != 1 || got.frames() != 658 ||
+			!bytes.Equal(got.samples[:170*4], src.samples[10*4:180*4]) ||
+			!bytes.Equal(got.samples[(658-430)*4:], src.samples[1050*4:1480*4]) {
+			t.Fatal("призвук и слово должны помещаться без изменения отсчётов")
+		}
+	}
+	// Пауза между двумя отчётливыми словами должна оставаться внутри реплики.
+	le.PutUint16(src.samples[50*4+2:], 3200)
+	if gap := earlyQuietGap(src, dub.speech); gap.length() != 0 {
+		t.Fatal("пауза после первого слова ошибочно принята за начальную", gap)
 	}
 }

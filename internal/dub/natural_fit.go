@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
+
+	"game-dubbing/internal/activity"
 )
 
 // Длительность после удаления технической тишины, с учётом внутренних пауз.
@@ -15,13 +18,44 @@ func (t *timingOverflow) Error() string {
 
 // Порог около −60 дБFS в любом канале защищает тихие согласные и дыхание.
 func quietFrame(p pcm16, i int) bool {
+	return framePeak(p, i) <= 32
+}
+
+func framePeak(p pcm16, i int) int {
+	peak := 0
 	for ch := range p.channels {
-		v := int16(le.Uint16(p.samples[2*(i*p.channels+ch):]))
-		if v > 32 || v < -32 {
-			return false
+		v := int(int16(le.Uint16(p.samples[2*(i*p.channels+ch):])))
+		peak = max(peak, v, -v)
+	}
+	return peak
+}
+
+// Ищем техническую тишину между коротким тихим призвуком и началом слова.
+// Поиск ограничен первой речевой частью, чтобы не сдвигать смысловые паузы.
+func earlyQuietGap(p pcm16, part span) span {
+	limit := min(part.end, part.start+p.rate/4)
+	peak := 0
+	for i := part.start; i < limit; {
+		if v := framePeak(p, i); v > 32 {
+			peak = max(peak, v)
+			i++
+			continue
+		}
+		start := i
+		for i < part.end && quietFrame(p, i) {
+			i++
+		}
+		if i-start < p.rate*12/100 {
+			continue
+		}
+		for j := i; j < min(part.end, i+p.rate/4); j++ {
+			if framePeak(p, j) > 4*peak {
+				guard := p.rate / 200
+				return span{start + guard, i - guard}
+			}
 		}
 	}
-	return true
+	return span{}
 }
 
 // Если при сокращении паузы пропал бы тихий звук в её середине, оставляем
@@ -84,6 +118,22 @@ func fitNatural(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 			available -= phraseGap(out, i)
 		}
 	}
+	if speechFrames > available && src.frames() > frames {
+		gap := earlyQuietGap(src, in[0])
+		if cut := min(gap.length(), speechFrames-available); cut > 0 {
+			stride := src.channels * 2
+			start := gap.start + (gap.length()-cut)/2
+			src.samples = slices.Concat(src.samples[:start*stride], src.samples[(start+cut)*stride:])
+			in[0].end -= cut
+			for i := 1; i < len(in); i++ {
+				in[i].start -= cut
+				in[i].end -= cut
+			}
+			last -= cut
+			speechFrames -= cut
+			activity.Printf(ctx, "Начальная тишина дубля сокращена на %.3f с до подгонки темпа.\n", float64(cut)/float64(src.rate))
+		}
+	}
 	// По возможности оставляем до 5 мс тихого поля с каждой стороны. Само
 	// защитное поле не должно вынуждать модель менять текст или ускорять речь.
 	free := max(0, available-speechFrames)
@@ -92,6 +142,7 @@ func fitNatural(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 	left = min(first, src.rate/200, free-right)
 	in[0].start -= left
 	in[len(in)-1].end += right
+	out[0].start = max(0, out[0].start-left)
 	speechFrames += left + right
 	if speechFrames <= available || src.frames() <= frames {
 		result, ok := placePauses(ctx, src, in, out, frames)
@@ -103,6 +154,11 @@ func fitNatural(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 	if o.naturalOnly {
 		return &timingOverflow{float64(speechFrames+frames-available) / float64(src.rate), ref.seconds()}
 	}
+	out[0].start = 0
+	out[len(out)-1].end = frames
+	if o.timing == nil {
+		return writeFittedParts(ctx, src, in, out, balanceSpeech(in, out), ref, o, dir, o.output)
+	}
 	// В крайнем случае используем весь свободный интервал, ускоряя речевые части
 	// в одинаковой пропорции. Это даёт минимальный общий коэффициент ускорения.
 	sizes := make([]int, len(in))
@@ -113,6 +169,5 @@ func fitNatural(ctx context.Context, src pcm16, original, dub phrasing, ref wavI
 		sizes[i] = max(1, min(end-used, available-used-(len(in)-1-i)))
 		used += sizes[i]
 	}
-	out[0].start = 0
 	return writeFittedParts(ctx, src, in, out, sizes, ref, o, dir, o.output)
 }
