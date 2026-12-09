@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/unreal"
 )
 
 var chunkName = regexp.MustCompile(`^pakchunk([0-9]+)-WindowsNoEditor(?:_[0-9]+)?(_P)?\.pak$`)
@@ -87,4 +88,56 @@ func unpack(ctx context.Context, steam, tmp string, episodes []int) error {
 		}
 	}
 	return nil
+}
+
+// Catalogs извлекает таблицы переводов из установленной копии игры.
+func Catalogs(ctx context.Context, steam string) (map[string][2]map[string]string, error) {
+	tmp, err := os.MkdirTemp("", "dispatch-locres-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if err = unpack(ctx, steam, tmp, nil); err != nil {
+		return nil, err
+	}
+	base := filepath.Join(tmp, "Dispatch", "Content", "Localization")
+	dirs, err := os.ReadDir(base)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][2]map[string]string{}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		name := d.Name()
+		var pair [2]map[string]string
+		for i, lang := range []string{"en", "ru"} {
+			raw, err := os.ReadFile(filepath.Join(base, name, lang, name+".locres"))
+			if os.IsNotExist(err) && i == 1 {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			pair[i], err = unreal.Localization(raw, "Line")
+			if err != nil {
+				return nil, err
+			}
+		}
+		out[name] = pair
+	}
+	return out, nil
+}
+
+// SubtitlePart выбирает одну часть составного субтитра или строку целиком.
+func SubtitlePart(text string, part int) string {
+	if part == 0 {
+		return plain(text)
+	}
+	parts := strings.Split(text, "|")
+	if part < 1 || part > len(parts) {
+		return ""
+	}
+	return plain(parts[part-1])
 }

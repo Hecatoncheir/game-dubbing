@@ -1,9 +1,11 @@
 """Оценка исходных реплик на CPU. Файлы голосов остаются на компьютере."""
+import hashlib
 import json
 import math
 import os
 import subprocess
 import sys
+from functools import lru_cache
 
 import numpy as np
 import onnxruntime as ort
@@ -40,7 +42,13 @@ def read_audio(path):
         return y, np.mean(np.abs(y) > .997)
 
 
+@lru_cache(maxsize=2)
+def session(path):
+    return ort.InferenceSession(path, opt, providers=["CPUExecutionProvider"])
+
+
 def vector(y):
+    speaker = session(camp)
     f = fbank(torch.from_numpy(y.copy()).view(1, -1), num_mel_bins=80, dither=0, sample_frequency=16000)
     y = speaker.run(None, {speaker.get_inputs()[0].name: (f - f.mean(dim=0)).numpy()[None]})[0].flatten()
     return y / max(np.linalg.norm(y), 1e-12)
@@ -55,7 +63,7 @@ def analyze(row):
     low, high = np.percentile(db, [15, 85])
     if high < -43 or high - low < 12:
         return None
-    scores = quality.run(None, {"input_1": np.resize(y, 144160)[None]})[0].flatten()
+    scores = session(dns).run(None, {"input_1": np.resize(y, 144160)[None]})[0].flatten()
     sig, bak, overall = [float(np.polyval(p, v)) for p, v in zip(polynomials, scores)]
     if sig < 3 or bak < 3.28 or overall < 2.70:
         return None
@@ -64,7 +72,45 @@ def analyze(row):
     if row["cinema"] and len(y) > 52000:
         n = int(.61 * len(y))
         parts = [vector(y[:n]), vector(y[-n:])]
-    return (row, v, parts, sig, bak, overall)
+    return [v.tolist(), [part.tolist() for part in parts], sig, bak, overall]
+
+
+def audio_digest(path):
+    if not os.path.isfile(path):
+        raise AudioInputError(f"Файл записи не найден: {path}")
+    known = hashes.get(path)
+    if known:
+        return known
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def reference_features(path):
+    y = read_audio(path)[0]
+    if len(y) < 400 or not np.isfinite(y).all():
+        return None
+    return [len(y), vector(y).tolist() if len(y) >= 12000 else None]
+
+
+def reference_vector(path, min_samples):
+    sha = audio_digest(path)
+    result = cache.get(sha, "reference", lambda: reference_features(path))
+    if result is None or result[0] < min_samples:
+        return None
+    embedding = result[1]
+    if embedding is None:
+        embedding = cache.get(sha, "short-reference", lambda: vector(read_audio(path)[0]).tolist())
+    return np.asarray(embedding, dtype=np.float32)
+
+
+def clip_features(row):
+    kind = "cinema" if row["cinema"] else "clip"
+    result = cache.get(audio_digest(row["audio"]), kind, lambda: analyze(row))
+    if result is None:
+        return None
+    v, parts, sig, bak, overall = result
+    return (row, np.asarray(v, dtype=np.float32), [np.asarray(p, dtype=np.float32) for p in parts],
+            sig, bak, overall)
 
 
 def rank(rows, reference, rivals):
@@ -87,44 +133,47 @@ def rank(rows, reference, rivals):
 
 
 torch.set_num_threads(2)
-config, camp, dns, output = sys.argv[1:]
+config, camp, dns, output, cache_path = sys.argv[1:]
 with open(config, encoding="utf-8") as f:
     data = json.load(f)
+hashes = data.get("hashes", {})
+cache = AudioAnalysisCache(cache_path)
 opt = ort.SessionOptions()
 opt.intra_op_num_threads = 2
 opt.inter_op_num_threads = 1
-speaker, quality = [ort.InferenceSession(p, opt, providers=["CPUExecutionProvider"]) for p in (camp, dns)]
 polynomials = [[-.08397278, 1.22083953, .0052439], [-.13166888, 1.60915514, -.39604546],
                [-.06766283, 1.11546468, .04602535]]
 try:
-    y = read_audio(data["reference"])[0]
-    if len(y) < 400 or not np.isfinite(y).all():
+    reference = reference_vector(data["reference"], 400)
+    if reference is None:
         raise AudioInputError("запись слишком короткая или содержит некорректные отсчёты")
 except AudioInputError as exc:
     message = f"Образец голоса {data['reference']} непригоден для отбора: {exc}"
     with open(output + ".error", "w", encoding="utf-8") as f:
         f.write(message)
     sys.exit(message)
-reference = vector(y)
 rivals = []
 for path in data.get("rivals") or []:
     try:
-        y = read_audio(path)[0]
+        rival = reference_vector(path, 12000)
     except AudioInputError as exc:
         print(f"Пропущен дополнительный образец: {exc}", flush=True)
         continue
-    if len(y) >= 12000 and np.isfinite(y).all():
-        rivals.append(vector(y))
+    if rival is not None:
+        rivals.append(rival)
+ref_hits, ref_computed = cache.hits, cache.computed
+print(f"Образцы голосов · из кэша {ref_hits} · вычислено {ref_computed}", flush=True)
 rows = []
 for index, row in enumerate(data["clips"], 1):
     try:
-        result = analyze(row)
+        result = clip_features(row)
+        if result is not None:
+            rows.append(result)
     except AudioInputError as exc:
         print(f"Пропущена запись {row['id']}: {exc}", flush=True)
-        continue
-    if result is not None:
-        rows.append(result)
-    if index % 20 == 0:
-        print(f"Проверка голоса и чистоты · {index}/{len(data['clips'])}", flush=True)
+    if index % 20 == 0 or index == len(data["clips"]):
+        print(f"Проверка голоса и чистоты · {index}/{len(data['clips'])} · из кэша {cache.hits - ref_hits}"
+              f" · вычислено {cache.computed - ref_computed}", flush=True)
 with open(output, "w", encoding="utf-8") as f:
     json.dump(rank(rows, reference, np.asarray(rivals)), f)
+cache.db.close()

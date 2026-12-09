@@ -91,18 +91,12 @@ func profileDetails(p *profile) []string {
 	return lines
 }
 
-func option(label string, on bool) string {
-	if on {
-		return paint(accent, "› "+label)
-	}
-	return "  " + label
-}
-
 func (m *dashboard) bodyHeight() int { return max(1, m.height-6-len(m.resourceFooter())) }
 func (m *dashboard) bodyWidth() int  { return max(1, min(108, m.width-4)) }
 func (m *dashboard) menuLines() []string {
 	if len(m.games) == 0 {
-		return []string{paint(accent, "Игры"), "", "Пока нет профилей игр.", "Добавьте Games/Название/spec.yaml и нажмите R."}
+		rows := listPage([]string{paint(accent, "Игры"), ""}, 1, 0, m.bodyWidth(), m.bodyHeight(), func(int) string { return prepareLabel })
+		return append(rows, wrapRows([]string{"", "Пока нет профилей игр. Нажмите Enter для поиска в Steam."}, m.bodyWidth())...)
 	}
 	g := m.current()
 	var title string
@@ -110,24 +104,26 @@ func (m *dashboard) menuLines() []string {
 	var selected int
 	if m.page == gamesPage {
 		title = "Игры"
-		for i, g := range m.games {
+		for _, g := range m.games {
 			label := clean(g.name)
 			if g.err != nil {
 				label += " · ошибка"
 			}
-			items = append(items, option(label, i == m.game))
+			items = append(items, label)
 		}
 		selected = m.game
-		items = append(items, option("Все игры", g == nil))
+		items = append(items, "Все игры", prepareLabel)
 	} else {
 		title = "Этап"
 		selected = m.stage
-		for i, s := range m.availableStages() {
-			items = append(items, option(s.label, i == m.stage))
+		for _, s := range m.availableStages() {
+			items = append(items, s.label)
 		}
 		selected = min(selected, len(items)-1)
 	}
 	switch {
+	case m.page == gamesPage && m.game == m.prepareIndex():
+		details = []string{paint(accent, "Подготовка из Steam"), "Оригиналы, субтитры и правила упаковки игры."}
 	case g == nil:
 		details = []string{paint(accent, "Все игры"), fmt.Sprintf("Профилей в Games/ · %d", len(m.games)), "Выбранный этап обработает игры по очереди."}
 	case g.err != nil:
@@ -137,24 +133,29 @@ func (m *dashboard) menuLines() []string {
 		details = append(details, profileDetails(g.profile)...)
 	}
 	width := m.bodyWidth()
-	sideBySide := width >= 68
-	visible := max(1, m.bodyHeight()-1)
-	if !sideBySide {
-		visible = max(1, min(6, m.bodyHeight()-len(details)-2))
+	left := width
+	height := m.bodyHeight()
+	if width >= 68 {
+		left = min(width/3, 32)
+		details = wrapRows(details, width-left-5)
+	} else {
+		details = wrapRows(details, width)
+		selectedHeight := 1
+		if len(items) > 0 {
+			selectedHeight = len(optionRows(items[selected], true, left))
+		}
+		height = min(height, 1+max(selectedHeight, min(6, max(1, height-len(details)-2))))
 	}
-	start := max(0, selected-visible+1)
-	menu := []string{paint(muted, title)}
-	menu = append(menu, items[start:min(len(items), start+visible)]...)
-	if !sideBySide {
+	menu := listPage([]string{paint(muted, title)}, len(items), selected, left, height, func(i int) string { return items[i] })
+	if left == width {
 		return append(append(menu, ""), details...)
 	}
-	left := min(width/3, 32)
-	height := max(len(menu), len(details))
+	height = max(len(menu), len(details))
 	var result []string
 	for i := 0; i < height; i++ {
 		a, b := "", ""
 		if i < len(menu) {
-			a = ansi.Truncate(menu[i], left, "…")
+			a = menu[i]
 		}
 		if i < len(details) {
 			b = details[i]
@@ -175,13 +176,17 @@ func (m *dashboard) pageLines() []string {
 		return m.startup.lines(m.bodyWidth(), m.bodyHeight(), time.Now())
 	}
 	switch m.page {
+	case preparePage:
+		return m.steamLines()
 	case upgradePage:
 		return m.upgradeLines()
 	case folderPage:
 		return m.folderLines()
 	case helpPage:
 		return strings.Split(ansi.Wrap(strings.Join(vimHelp, "\n"), m.bodyWidth(), " "), "\n")
-	case reviewPage, reviewLinePage, reviewEditPage:
+	case reviewLinePage:
+		return wrapRows(m.reviewLines(), m.bodyWidth())
+	case reviewPage, reviewEditPage:
 		return m.reviewLines()
 	case envPage:
 		rows := []string{paint(accent, "Окружение")}
@@ -200,7 +205,7 @@ func (m *dashboard) pageLines() []string {
 				rows = append(rows, fmt.Sprintf("%s %-32s  %s", mark, c.name, state))
 			}
 		}
-		return rows
+		return wrapRows(rows, m.bodyWidth())
 	case problemPage:
 		rows := []string{paint(warning, "Не удалось продолжить"), ""}
 		for _, line := range strings.Split(m.notice, "\n") {
@@ -215,7 +220,7 @@ func (m *dashboard) pageLines() []string {
 		if m.back == stagesPage || m.back == folderPage || m.back == upgradePage {
 			rows = append(rows, "", "После проверки запустится выбранный этап.")
 		}
-		return rows
+		return wrapRows(rows, m.bodyWidth())
 	default:
 		return m.menuLines()
 	}
@@ -251,7 +256,7 @@ func (m *dashboard) View() string {
 	if m.live == nil && (m.page == gamesPage || m.page == stagesPage || m.page == envPage) {
 		device = m.engine.String() + " (T) · " + m.device.String() + " (D)"
 	}
-	rows := []string{line(paint(accent, "Русская озвучка") + " · " + device + paint(muted, status)), rule}
+	rows := []string{line(paint(accent, "Озвучка игр") + " · " + device + paint(muted, status)), rule}
 	body := m.pageLines()
 	scroll := m.scroll
 	if m.loading {
@@ -312,6 +317,8 @@ func (m *dashboard) View() string {
 		}
 	}
 	switch m.page {
+	case preparePage:
+		keys = "↑↓ игра · Enter выбрать · R обновить · Esc назад"
 	case upgradePage:
 		keys = "↑↓ персонаж · Enter улучшить · Esc назад"
 	case folderPage:

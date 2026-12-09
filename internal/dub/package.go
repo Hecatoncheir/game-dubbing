@@ -56,8 +56,16 @@ func (p *profile) steamPath(override string) (string, error) {
 	return filepath.Join(home, ".local/share/Steam/steamapps/common", p.SteamDir), nil
 }
 
-func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
+func bankCachePath(hash string) (string, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cache", "dispatch-dub", "banks", hash+".bank"), nil
+}
+
+func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
+	cache, err := bankCachePath(f.SourceHash)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +73,7 @@ func (p *profile) originalBank(steam string, f packedFile) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cache := filepath.Join(home, ".cache", "dispatch-dub", "banks", f.SourceHash+".bank")
+
 	data, err := os.ReadFile(cache)
 	if err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) == f.SourceHash {
 		return data, nil

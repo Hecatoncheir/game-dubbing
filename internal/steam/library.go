@@ -61,7 +61,7 @@ type Game struct {
 
 func installed(manifest string) (Game, bool, error) {
 	var g Game
-	var dir string
+	var dir, state string
 	err := fields(manifest, func(parents []string, key, value string) {
 		if len(parents) != 1 || parents[0] != "appstate" {
 			return
@@ -73,6 +73,8 @@ func installed(manifest string) (Game, bool, error) {
 			g.Name = value
 		case "installdir":
 			dir = value
+		case "stateflags":
+			state = value
 		}
 	})
 	if err != nil {
@@ -81,6 +83,15 @@ func installed(manifest string) (Game, bool, error) {
 	_, err = strconv.ParseUint(g.ID, 10, 32)
 	if err != nil || filepath.Base(manifest) != "appmanifest_"+g.ID+".acf" || g.Name == "" || !filepath.IsLocal(dir) || dir == "." || filepath.Base(dir) != dir {
 		return g, false, fmt.Errorf("неполные сведения об игре в %s", manifest)
+	}
+	if state != "" {
+		flags, err := strconv.ParseUint(state, 10, 64)
+		if err != nil {
+			return g, false, fmt.Errorf("неверное состояние установки в %s", manifest)
+		}
+		if flags&4 == 0 {
+			return g, false, nil
+		}
 	}
 	g.Dir = filepath.Join(filepath.Dir(manifest), "common", dir)
 	g.Dir, err = filepath.EvalSymlinks(g.Dir)
@@ -98,11 +109,16 @@ func installed(manifest string) (Game, bool, error) {
 }
 
 func Games(ctx context.Context) ([]Game, []string, error) {
+	games, _, warnings, err := Discover(ctx)
+	return games, warnings, err
+}
+
+func Discover(ctx context.Context) ([]Game, []string, []string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	roots := []string{filepath.Join(home, ".local/share/Steam"), filepath.Join(home, ".steam/steam"), filepath.Join(home, ".var/app/com.valvesoftware.Steam/.local/share/Steam")}
+	roots := steamRoots(home)
 	if root := os.Getenv("GAME_DUBBING_STEAM_ROOT"); root != "" {
 		roots = []string{root}
 	}
@@ -110,6 +126,10 @@ func Games(ctx context.Context) ([]Game, []string, error) {
 	warnings := []string{}
 	for _, root := range roots {
 		err := fields(filepath.Join(root, "steamapps/libraryfolders.vdf"), func(p []string, key, value string) {
+			_, numericErr := strconv.Atoi(key)
+			if len(p) == 1 && p[0] == "libraryfolders" && numericErr == nil && filepath.IsAbs(value) {
+				libraries = append(libraries, value)
+			}
 			if len(p) == 2 && p[0] == "libraryfolders" && key == "path" && filepath.IsAbs(value) {
 				libraries = append(libraries, value)
 			}
@@ -120,6 +140,7 @@ func Games(ctx context.Context) ([]Game, []string, error) {
 	}
 	seen := map[string]bool{}
 	games := []Game{}
+	var detected []string
 	for _, root := range libraries {
 		apps, err := filepath.EvalSymlinks(filepath.Join(root, "steamapps"))
 		if os.IsNotExist(err) || seen[apps] {
@@ -130,6 +151,7 @@ func Games(ctx context.Context) ([]Game, []string, error) {
 			continue
 		}
 		seen[apps] = true
+		detected = append(detected, filepath.Dir(apps))
 		entries, err := os.ReadDir(apps)
 		if err != nil {
 			warnings = append(warnings, err.Error())
@@ -137,7 +159,7 @@ func Games(ctx context.Context) ([]Game, []string, error) {
 		}
 		for _, e := range entries {
 			if err := ctx.Err(); err != nil {
-				return nil, warnings, err
+				return nil, detected, warnings, err
 			}
 			if !strings.HasPrefix(e.Name(), "appmanifest_") || !strings.HasSuffix(e.Name(), ".acf") || !e.Type().IsRegular() {
 				continue
@@ -152,5 +174,5 @@ func Games(ctx context.Context) ([]Game, []string, error) {
 		}
 	}
 	slices.SortFunc(games, func(a, b Game) int { return strings.Compare(a.Name, b.Name) })
-	return games, warnings, ctx.Err()
+	return games, detected, warnings, ctx.Err()
 }

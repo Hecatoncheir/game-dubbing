@@ -68,13 +68,10 @@ func (m *dashboard) reviewLines() []string {
 		if len(v.rows) == 0 {
 			return append(rows, "Список прослушивания пуст.")
 		}
-		n := max(1, m.bodyHeight()-1)
-		start := max(0, v.index-n+1)
-		for i := start; i < min(len(v.rows), start+n); i++ {
+		return listPage(rows, len(v.rows), v.index, m.bodyWidth(), m.bodyHeight(), func(i int) string {
 			r := v.rows[i]
-			rows = append(rows, option(fmt.Sprintf("%s · %s  %s", clean(r.line.Character), clean(r.line.ID), reviewReason(r.speed, r.delivery, r.timing)), i == v.index))
-		}
-		return rows
+			return fmt.Sprintf("%s · %s  %s", clean(r.line.Character), clean(r.line.ID), reviewReason(r.speed, r.delivery, r.timing))
+		})
 	}
 	if len(v.rows) == 0 {
 		return []string{header}

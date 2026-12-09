@@ -43,7 +43,11 @@ func (m *dashboard) listCursor() (*int, int) {
 	}
 	switch m.page {
 	case gamesPage:
-		return &m.game, len(m.games)
+		return &m.game, m.prepareIndex()
+	case preparePage:
+		if m.steam != nil {
+			return &m.steam.index, max(0, len(m.steam.Games)-1)
+		}
 	case stagesPage:
 		return &m.stage, max(0, len(m.availableStages())-1)
 	case upgradePage:

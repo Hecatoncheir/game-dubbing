@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -27,6 +28,9 @@ func RepakPath() (string, error) {
 		return "", err
 	}
 	name := filepath.Join(dir, "repak")
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
 	if path, err := exec.LookPath(name); err == nil {
 		return path, nil
 	}
@@ -40,7 +44,12 @@ func InstallRepak(ctx context.Context) error {
 	if _, err := RepakPath(); err == nil {
 		return nil
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+	url, digest := repakURL, repakSHA
+	if runtime.GOOS == "windows" {
+		url = "https://github.com/trumank/repak/releases/download/v0.2.3/repak_cli-x86_64-pc-windows-msvc.zip"
+		digest = "6720d602144d75df477a99d5bedb6ea780997546afc335901d4937cafeaa73fa"
+	}
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || runtime.GOARCH != "amd64" {
 		return fmt.Errorf("установите repak для своей платформы в PATH")
 	}
 	dir, err := repakDir()
@@ -55,7 +64,7 @@ func InstallRepak(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, repakURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -67,7 +76,7 @@ func InstallRepak(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("загрузка repak: %s", resp.Status)
 	}
-	archive, err := os.Create(filepath.Join(tmp, "repak.tar.xz"))
+	archive, err := os.Create(filepath.Join(tmp, "archive"))
 	if err != nil {
 		return err
 	}
@@ -80,8 +89,11 @@ func InstallRepak(ctx context.Context) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != repakSHA {
+	if fmt.Sprintf("%x", h.Sum(nil)) != digest {
 		return fmt.Errorf("не совпала SHA-256 архива repak")
+	}
+	if runtime.GOOS == "windows" {
+		return installRepakZip(archive.Name(), tmp, dir)
 	}
 	cmd := exec.CommandContext(ctx, "tar", "-xJf", archive.Name(), "-C", tmp)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -89,6 +101,43 @@ func InstallRepak(ctx context.Context) error {
 	}
 	for _, name := range []string{"LICENSE-MIT", "LICENSE-APACHE", "repak"} {
 		if err = os.Rename(filepath.Join(tmp, "repak_cli-x86_64-unknown-linux-gnu", name), filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installRepakZip(name, tmp, dest string) error {
+	archive, err := zip.OpenReader(name)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	for _, wanted := range []string{"LICENSE-MIT", "LICENSE-APACHE", "repak.exe"} {
+		var item *zip.File
+		for _, f := range archive.File {
+			if filepath.Base(f.Name) == wanted {
+				item = f
+				break
+			}
+		}
+		if item == nil {
+			return fmt.Errorf("в архиве repak отсутствует %s", wanted)
+		}
+		f, err := item.Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 32<<20))
+		f.Close()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(tmp, wanted)
+		if err = os.WriteFile(path, data, 0755); err != nil {
+			return err
+		}
+		if err = os.Rename(path, filepath.Join(dest, wanted)); err != nil {
 			return err
 		}
 	}

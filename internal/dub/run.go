@@ -164,6 +164,12 @@ func Run(ctx context.Context, args []string) error {
 		default:
 			return runAllGames(ctx, "Games", args[0])
 		}
+	case "prepare":
+		if commandHelp(args[1:]) {
+			fmt.Println("game-dubbing prepare [APPID]")
+			return nil
+		}
+		return prepareCommand(ctx, args[1:])
 	case "mcp":
 		return runMCP(ctx, args[1:])
 	case "mcp-worker":

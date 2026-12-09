@@ -157,6 +157,7 @@ const (
 	helpPage
 	folderPage
 	upgradePage
+	preparePage
 )
 
 type dashboard struct {
@@ -183,6 +184,8 @@ type dashboard struct {
 	resume              *runProgress
 	resources           *resourceSample
 	resourceRead        sync.Mutex
+	steam               *prepareMenu
+	preparedRoot        string
 	folder              *folderMenu
 	estimate            *folderEstimateRequest
 	review              *reviewMenu
@@ -354,9 +357,11 @@ func (m *dashboard) open() tea.Cmd {
 		return nil
 	}
 	switch m.page {
+	case preparePage:
+		return m.openSteam()
 	case gamesPage:
-		if len(m.games) == 0 {
-			return nil
+		if m.game == m.prepareIndex() {
+			return m.browseSteam()
 		}
 		g := m.current()
 		if g != nil && g.err != nil {
@@ -400,7 +405,8 @@ func (m *dashboard) open() tea.Cmd {
 func (m *dashboard) selectAfterRefresh(l library) {
 	// Сохраняем выбранный профиль при обновлении списка.
 	old := m.current()
-	all := old == nil && len(m.games) > 0
+	prepareSelected := m.page == gamesPage && len(m.games) > 0 && m.game == m.prepareIndex()
+	all := old == nil && len(m.games) > 0 && !prepareSelected
 	m.library, m.loading = l, false
 	m.game = 0
 	if old != nil {
@@ -413,6 +419,9 @@ func (m *dashboard) selectAfterRefresh(l library) {
 	}
 	if all {
 		m.game = len(m.games)
+	}
+	if prepareSelected {
+		m.game = m.prepareIndex()
 	}
 	if m.page == upgradePage {
 		if g := m.current(); g == nil || g.profile == nil || g.err != nil {
@@ -441,6 +450,9 @@ func (m *dashboard) afterScan(msg library) tea.Cmd {
 		m.recheckNeeds = 0
 		m.problem(msg.err)
 		return nil
+	}
+	if m.preparedRoot != "" && m.live == nil {
+		m.finishPreparation()
 	}
 	if m.startupPrompt {
 		m.startupPrompt = false
@@ -488,6 +500,16 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case preparedListMsg:
+		if m.page == preparePage && msg.menu == m.steam {
+			if msg.err != nil {
+				m.problem(msg.err)
+			} else {
+				m.steam.prepareList = msg.list
+				m.steam.scanning = false
+			}
+		}
+		return m, nil
 	case folderEstimateMsg:
 		if req := m.estimate; req != nil && req == msg.request {
 			req.checked, req.result, req.err = msg.checked, msg.result, msg.err
@@ -544,6 +566,13 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if j.quit {
 			return m, tea.Quit
+		}
+		if j.operation == "prepare" {
+			if msg.err == nil && !j.stopping {
+				m.live = nil
+				return m, m.scan()
+			}
+			m.preparedRoot = ""
 		}
 		if j.operation == previewStage && m.review != nil {
 			if msg.err == nil {
@@ -681,6 +710,9 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.scan()
 			}
 		case "r", "к":
+			if m.page == preparePage {
+				return m, m.browseSteam()
+			}
 			if !m.loading && m.page != installPage {
 				m.notice = ""
 				m.failed = false
@@ -710,7 +742,7 @@ func (m *dashboard) handleMessage(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.page == folderPage && !m.loading && m.folder.index > 0 {
 				return m, m.openFolder()
 			}
-			if m.page == gamesPage || m.page == stagesPage || m.page == upgradePage {
+			if m.page == gamesPage || m.page == stagesPage || m.page == upgradePage || m.page == preparePage {
 				return m, m.open()
 			}
 		case "enter":
@@ -760,7 +792,7 @@ func doctor(ctx context.Context) error {
 	return nil
 }
 
-const cliHelp = `Русская озвучка игр
+const cliHelp = `Озвучка игр
 
   go run main.go                            Открыть меню игр и проверить окружение
   go run main.go mcp [--games Games]        Запустить локальный MCP-сервер

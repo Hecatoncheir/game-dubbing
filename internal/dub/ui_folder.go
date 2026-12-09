@@ -188,10 +188,7 @@ func (m *dashboard) folderLines() []string {
 	}
 	rows := []string{paint(accent, clean(path.Join(p.Paths.DubText, f.dir))+"/"), paint(muted, hint), mode}
 	rows = append(rows, m.estimate.lines(total, m.bodyWidth())...)
-	rows = rows[:min(len(rows), max(0, m.bodyHeight()-1))]
-	visible := max(1, m.bodyHeight()-len(rows))
-	start := max(0, f.index-visible+1)
-	for i := start; i < min(len(node.children)+1, start+visible); i++ {
+	return listPage(rows, len(node.children)+1, f.index, m.bodyWidth(), m.bodyHeight(), func(i int) string {
 		title := fmt.Sprintf("%s · реплик: %d", action, total)
 		if i > 0 {
 			dir := node.children[i-1]
@@ -201,7 +198,6 @@ func (m *dashboard) folderLines() []string {
 			}
 			title = fmt.Sprintf("%s %s/ · %d", mark, clean(path.Base(dir)), f.tree.dirs[dir].count)
 		}
-		rows = append(rows, option(title, i == f.index))
-	}
-	return rows
+		return title
+	})
 }

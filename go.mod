@@ -12,6 +12,7 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.4
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.8.0
+	github.com/jfreymuth/vorbis v1.0.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	go.yaml.in/yaml/v3 v3.0.4
 	golang.org/x/sys v0.41.0

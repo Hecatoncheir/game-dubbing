@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -413,4 +414,15 @@ func Import(ctx context.Context, steam, dest string, episodes []int, samples map
 		activity.Step(ctx, activity.Subtitles, i+1, len(episodes), "")
 	}
 	return nil
+}
+
+// SaveReferences сохраняет проверенные связи исходной записи с официальным текстом.
+func SaveReferences(dir string, ep int, refs References) error {
+	var rows []row
+	for _, id := range slices.Sorted(maps.Keys(refs)) {
+		ref := refs[id]
+		rows = append(rows, row{"FMOD", id, "", "", "", "", "", "1", ref.Original, ref.Russian})
+	}
+	_, err := mergeTable(filepath.Join(dir, fmt.Sprintf("episode-%02d.tsv", ep)), rows)
+	return err
 }

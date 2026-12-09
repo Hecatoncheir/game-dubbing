@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"os"
@@ -10,6 +11,9 @@ import (
 
 //go:embed cosy_quality.py
 var cosyQualityScript string
+
+//go:embed audio_analysis_cache.py
+var audioAnalysisCacheScript string
 
 const speakerHash = "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"
 
@@ -38,7 +42,7 @@ func PrepareCosyQuality(ctx context.Context) error {
 	return prepare(ctx, c.root, dnsModel)
 }
 
-func (c *CosyRuntime) RankClips(ctx context.Context, input, output string) error {
+func (c *CosyRuntime) RankClips(ctx context.Context, input, output, cacheDir string) error {
 	if err := PrepareCosyQuality(ctx); err != nil {
 		return err
 	}
@@ -46,7 +50,13 @@ func (c *CosyRuntime) RankClips(ctx context.Context, input, output string) error
 	if err != nil {
 		return err
 	}
-	err = modelCommand(ctx, c.vars(), filepath.Join(c.env, "bin/python"), "-u", "-c", cosyQualityScript, input, filepath.Join(quality.root, "weights", "campplus.onnx"), filepath.Join(quality.root, "dnsmos.onnx"), output)
+	if err = os.MkdirAll(cacheDir, 0755); err != nil {
+		return err
+	}
+	// Новая версия извлечения признаков или другие веса получают отдельный кэш.
+	version := sha256.Sum256([]byte("audio-analysis-v1:" + speakerHash + ":" + dnsHash))
+	cache := filepath.Join(cacheDir, fmt.Sprintf("%x.sqlite3", version))
+	err = modelCommand(ctx, c.vars(), filepath.Join(c.env, "bin/python"), "-u", "-c", audioAnalysisCacheScript+"\n"+cosyQualityScript, input, filepath.Join(quality.root, "weights", "campplus.onnx"), filepath.Join(quality.root, "dnsmos.onnx"), output, cache)
 	if err != nil && ctx.Err() == nil {
 		if message, e := os.ReadFile(output + ".error"); e == nil {
 			return fmt.Errorf("%s: %w", message, err)

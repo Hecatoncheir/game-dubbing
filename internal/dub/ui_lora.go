@@ -59,9 +59,7 @@ func (m *dashboard) upgradeLines() []string {
 		return []string{"В профиле пока нет готовых LoRA."}
 	}
 	lines := []string{paint(accent, "Улучшить LoRA"), paint(muted, "Действующий голос заменится, если новый получит меньшую ошибку на тех же контрольных репликах.")}
-	visible := max(1, m.bodyHeight()-len(lines))
-	start := max(0, m.upgradeIndex-visible+1)
-	for i := start; i < min(len(names)+1, start+visible); i++ {
+	return listPage(lines, len(names)+1, m.upgradeIndex, m.bodyWidth(), m.bodyHeight(), func(i int) string {
 		label := fmt.Sprintf("Все готовые персонажи · %d", len(names))
 		if i > 0 {
 			n := names[i-1]
@@ -77,7 +75,6 @@ func (m *dashboard) upgradeLines() []string {
 				label += " · требуется проверка изменений"
 			}
 		}
-		lines = append(lines, option(label, i == m.upgradeIndex))
-	}
-	return lines
+		return label
+	})
 }

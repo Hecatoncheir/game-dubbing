@@ -12,7 +12,7 @@ func TestVimNavigationDoesNotStartJobs(t *testing.T) {
 	m := &dashboard{ctx: context.Background(), height: 20, width: 90, library: library{games: make([]gameEntry, 25)}}
 	key := func(s string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
 	key("G")
-	if m.game != 25 || m.device != models.Hybrid || m.loading {
+	if m.game != m.prepareIndex() || m.device != models.Hybrid || m.loading {
 		t.Fatal(m.game, m.device)
 	}
 	key("g")

@@ -52,6 +52,7 @@ jobs:
           file dist/game-dubbing | grep 'ELF 64-bit.*x86-64'
           file dist/game-dubbing-macos-arm64 | grep 'Mach-O 64-bit.*arm64'
           file dist/game-dubbing-windows-x86_64.exe | grep 'PE32+.*x86-64'
+          cp prepare/*.json dist/
           ./dist/game-dubbing --help
           python3 .github/scripts/check-mcp.py dist/game-dubbing
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

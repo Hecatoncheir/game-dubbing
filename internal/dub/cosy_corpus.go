@@ -109,10 +109,12 @@ func (p *profile) cosyClipOrder(ctx context.Context, name string, c voiceCorpus,
 		Cinema bool   `json:"cinema"`
 	}
 	cfg := struct {
-		Reference string   `json:"reference"`
-		Rivals    []string `json:"rivals"`
-		Clips     []item   `json:"clips"`
-	}{Reference: p.file(p.Paths.Original, p.Characters[name].Reference)}
+		Reference string            `json:"reference"`
+		Rivals    []string          `json:"rivals"`
+		Clips     []item            `json:"clips"`
+		Hashes    map[string]string `json:"hashes"`
+	}{Reference: p.file(p.Paths.Original, p.Characters[name].Reference), Hashes: map[string]string{}}
+	cfg.Hashes[cfg.Reference] = p.voices[name].referenceHash
 	for _, other := range slices.Sorted(maps.Keys(p.Characters)) {
 		if other == name {
 			continue
@@ -120,17 +122,20 @@ func (p *profile) cosyClipOrder(ctx context.Context, name string, c voiceCorpus,
 		path := p.file(p.Paths.Original, p.Characters[other].Reference)
 		if st, e := os.Stat(path); e == nil && st.Mode().IsRegular() && path != cfg.Reference {
 			cfg.Rivals = append(cfg.Rivals, path)
+			cfg.Hashes[path] = p.voices[other].referenceHash
 		}
 	}
 	for _, r := range c.clips {
-		cfg.Clips = append(cfg.Clips, item{r.ID, p.file(p.Paths.Original, r.ID+".wav"), r.Timeline})
+		path := p.file(p.Paths.Original, r.ID+".wav")
+		cfg.Clips = append(cfg.Clips, item{r.ID, path, r.Timeline})
+		cfg.Hashes[path] = r.Hash
 	}
 	input, output := filepath.Join(tmp, "sources.json"), filepath.Join(tmp, "ranked.json")
 	if err := saveJSON(input, cfg); err != nil {
 		return nil, err
 	}
 	activity.Action(ctx, "Проверка говорящего и чистоты исходных записей")
-	if err := p.cosyTrainer.RankClips(ctx, input, output); err != nil {
+	if err := p.cosyTrainer.RankClips(ctx, input, output, p.file(".game-dubbing", "audio-analysis")); err != nil {
 		return nil, err
 	}
 	if err := readJSON(output, &result.IDs); err != nil {

@@ -396,6 +396,11 @@ func (j *liveJob) lines(width, height int, now time.Time) []string {
 			meters = append(meters, liveMeter(stage, c, columnWidth, stage == j.stage && j.ended.IsZero()))
 		}
 	}
+	if len(meters) == 0 && j.stage != "" {
+		if c := j.totals(j.stage); c.total > 0 {
+			meters = append(meters, liveMeter(j.stage, c, columnWidth, j.ended.IsZero()))
+		}
+	}
 	details := []string{paint(accent, heading) + " · " + current}
 	detailWidth := width
 	if wide {
@@ -460,9 +465,13 @@ func (j *liveJob) lines(width, height int, now time.Time) []string {
 	space := height - len(rows) - 2
 	if space > 0 && len(history) > 0 {
 		rows = append(rows, "", paint(muted, "Последние действия"))
-		for _, s := range history[max(0, len(history)-space):] {
-			rows = append(rows, paint(muted, "  "+s))
+		var lines []string
+		for _, message := range history[max(0, len(history)-space):] {
+			for _, line := range wrapRows([]string{message}, width-2) {
+				lines = append(lines, paint(muted, "  "+line))
+			}
 		}
+		rows = append(rows, lines[max(0, len(lines)-space):]...)
 	}
 	return rows
 }
