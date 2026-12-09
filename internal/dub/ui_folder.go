@@ -14,7 +14,7 @@ type folderMenu struct {
 	root, dir      string
 	tree           *dubFolders
 	index          int      // Нулевая строка запускает озвучку.
-	marked         []string // Пути по алфавиту, без подпапок уже выбранного каталога.
+	marked         []string // Пути по алфавиту, без вложенных директорий уже выбранного каталога.
 	forceSynthesis bool
 }
 
@@ -42,7 +42,7 @@ func (m *dashboard) toggleFolder() {
 	dir := f.tree.dirs[f.dir].children[f.index-1]
 	m.notice, m.failed = "", false
 	if f.tree.dirs[dir].count == 0 {
-		m.notice = "В папке нет подготовленных TXT для реплик профиля"
+		m.notice = "В директории нет подготовленных TXT для реплик профиля"
 		return
 	}
 	if i, ok := slices.BinarySearch(f.marked, dir); ok {
@@ -50,7 +50,7 @@ func (m *dashboard) toggleFolder() {
 		return
 	}
 	if parent := f.coveringFolder(dir); parent != "" {
-		m.notice = "Эта подпапка входит в отмеченную папку " + parent
+		m.notice = "Уже отмечена родительская директория " + parent
 		return
 	}
 	f.marked = slices.DeleteFunc(f.marked, func(child string) bool { return strings.HasPrefix(child, dir+"/") })
@@ -79,9 +79,9 @@ func (m *dashboard) refreshFolders() {
 		return
 	}
 	if tree.dirs[f.dir] == nil {
-		// После установки зависимостей нельзя автоматически запустить родительскую папку.
+		// После установки зависимостей нельзя автоматически запустить родительскую директорию.
 		m.recheckNeeds = 0
-		m.notice = "Выбранная папка больше не существует"
+		m.notice = "Выбранная директория больше не существует"
 		f.dir, f.index = ".", 0
 	}
 	before := len(f.marked)
@@ -91,7 +91,7 @@ func (m *dashboard) refreshFolders() {
 	})
 	if len(f.marked) != before {
 		m.recheckNeeds = 0
-		m.notice = "Выбор изменился: в одной из отмеченных папок больше нет подготовленных TXT"
+		m.notice = "Выбор изменился: в одной из отмеченных директорий больше нет подготовленных TXT"
 	}
 	f.tree = tree
 	f.index = min(f.index, len(tree.dirs[f.dir].children))
@@ -143,7 +143,7 @@ func (m *dashboard) startFolder() tea.Cmd {
 	f, g := m.folder, m.current()
 	dirs := slices.Clone(f.targets())
 	if len(f.marked) == 0 && f.tree.dirs[f.dir].count == 0 {
-		m.notice, m.failed = "В папке нет подготовленных TXT для реплик профиля", true
+		m.notice, m.failed = "В директории нет подготовленных TXT для реплик профиля", true
 		return nil
 	}
 	if m.env == nil {
@@ -156,9 +156,9 @@ func (m *dashboard) startFolder() tea.Cmd {
 	}
 	root := g.root
 	reuse := !f.forceSynthesis
-	label := g.name + " · Озвучка папки " + path.Join(g.profile.Paths.DubText, dirs[0])
+	label := g.name + " · Озвучка директории " + path.Join(g.profile.Paths.DubText, dirs[0])
 	if len(dirs) > 1 {
-		label = g.name + " · Озвучка папок · " + strings.Join(dirs, ", ")
+		label = g.name + " · Озвучка директорий · " + strings.Join(dirs, ", ")
 	}
 	return m.startLive(label, folderStage, []gameEntry{*g}, func(ctx context.Context) error {
 		return renderFolders(ctx, root, reuse, dirs...)
@@ -173,11 +173,11 @@ func (m *dashboard) folderLines() []string {
 	for _, dir := range dirs {
 		total += f.tree.dirs[dir].count
 	}
-	hint := "В озвучку входят подготовленные реплики всех подпапок."
-	action := "Озвучить эту папку"
+	hint := "В озвучку входят подготовленные реплики всех вложенных директорий."
+	action := "Озвучить эту директорию"
 	if len(f.marked) > 0 {
-		hint = fmt.Sprintf("Отмечено папок: %d · реплик: %d", len(f.marked), total)
-		action = "Озвучить отмеченные папки"
+		hint = fmt.Sprintf("Отмечено директорий: %d · реплик: %d", len(f.marked), total)
+		action = "Озвучить отмеченные директории"
 	}
 	if len(p.Progress.FolderRuns[folderRunKey(dirs)]) > 0 {
 		action = "Продолжить озвучку"

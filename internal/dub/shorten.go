@@ -176,7 +176,7 @@ func (p *profile) renderTimedTake(ctx context.Context, l lineSpec, prepared stri
 			return "", err
 		}
 		// У каждого движка фиксированные имена выходных файлов. Первый дубль
-		// остаётся в родительской папке и доступен после любого числа проб.
+		// остаётся в родительской директории и доступен после любого числа проб.
 		attempt, err := os.MkdirTemp(dir, "short-")
 		if err != nil {
 			return "", err

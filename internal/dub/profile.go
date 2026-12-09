@@ -234,7 +234,7 @@ func (p *profile) validate(stage string) error {
 	}
 	if p.Package.Tree != "" {
 		if !localPath(p.Package.Archive) || path.Ext(p.Package.Archive) != ".zip" || !localPath(p.Package.Tree) || len(p.Package.Files) != 0 {
-			return fmt.Errorf("для package.tree нужны имя архива .zip и относительный путь к папке с готовыми файлами. Выберите один способ упаковки: tree или files")
+			return fmt.Errorf("для package.tree нужны имя архива .zip и относительный путь к директории с готовыми файлами. Выберите один способ упаковки: tree или files")
 		}
 		for _, reserved := range []string{p.Paths.Dist, ".game-dubbing", reviewDir, dubInstructionsDir} {
 			if p.Package.Tree == reserved || strings.HasPrefix(reserved, p.Package.Tree+"/") || strings.HasPrefix(p.Package.Tree, reserved+"/") {

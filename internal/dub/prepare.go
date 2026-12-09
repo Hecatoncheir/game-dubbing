@@ -171,7 +171,7 @@ func availablePreparations(ctx context.Context) (prepareList, error) {
 		}
 	}
 	if len(recipes) == 0 {
-		list.Notes = append(list.Notes, "Добавьте инструкцию игры в папку prepare.")
+		list.Notes = append(list.Notes, "Добавьте инструкцию игры в директорию prepare.")
 	}
 	games, libs, notes, err := steam.Discover(ctx)
 	list.Libraries = libs

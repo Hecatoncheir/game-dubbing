@@ -13,7 +13,7 @@ import (
 
 type steamArg struct {
 	AppID string `json:"app_id" jsonschema:"ID установленной игры из list_steam_games"`
-	Path  string `json:"path,omitempty" jsonschema:"Файл или папка относительно корня игры. По умолчанию осматривается вся игра."`
+	Path  string `json:"path,omitempty" jsonschema:"Файл или директория относительно корня игры. По умолчанию осматривается вся игра."`
 }
 
 func steamGames(ctx context.Context, _ struct{}) (object, error) {
@@ -111,7 +111,7 @@ func inspectSteam(ctx context.Context, in steamArg) (object, error) {
 	}
 	next := "Для найденных ресурсов нужен обработчик формата игры."
 	if counts["wav"] > 0 {
-		next = "Укажите в prepare_steam_episode файлы или папки с репликами одного персонажа. При импорте проверяется формат PCM 16 бит."
+		next = "Укажите в prepare_steam_episode файлы или директории с репликами одного персонажа. При импорте проверяется формат PCM 16 бит."
 	}
 	if g.ID == "2592160" {
 		next += " Для профиля Dispatch доступен start_job с операцией subtitles для эпизодов из spec.yaml."

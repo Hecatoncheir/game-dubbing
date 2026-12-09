@@ -11,8 +11,8 @@ import (
 
 type redubArg struct {
 	Game           string   `json:"game"`
-	Folder         string   `json:"folder,omitempty" jsonschema:"Одна папка вместо folders"`
-	Folders        []string `json:"folders,omitempty" jsonschema:"Папки относительно каталога подготовленных TXT. Точка означает весь каталог"`
+	Folder         string   `json:"folder,omitempty" jsonschema:"Одна директория вместо folders"`
+	Folders        []string `json:"folders,omitempty" jsonschema:"Директории относительно каталога подготовленных TXT. Точка означает весь каталог"`
 	ForceSynthesis bool     `json:"force_synthesis,omitempty" jsonschema:"Озвучить заново без копирования готовых дублей"`
 	Engine         string   `json:"engine,omitempty" jsonschema:"spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
 	Device         string   `json:"device,omitempty" jsonschema:"cosy-auto, hybrid, cpu или gpu"`
@@ -20,7 +20,7 @@ type redubArg struct {
 
 type folderListArg struct {
 	Game   string `json:"game"`
-	Parent string `json:"parent,omitempty" jsonschema:"Относительная папка, по умолчанию корень подготовленных TXT"`
+	Parent string `json:"parent,omitempty" jsonschema:"Относительная директория, по умолчанию корень подготовленных TXT"`
 }
 
 func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (object, error) {
@@ -38,7 +38,7 @@ func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (objec
 	}
 	node := tree.dirs[parent]
 	if node == nil {
-		return nil, fmt.Errorf("папка %q отсутствует в каталоге подготовленных текстов", parent)
+		return nil, fmt.Errorf("директория %q отсутствует в каталоге подготовленных текстов", parent)
 	}
 	rows := make([]object, 0, len(node.children))
 	for _, dir := range node.children {
@@ -63,10 +63,10 @@ func (tree *dubFolders) selection(dirs []string) ([]string, error) {
 	selected := make(map[string]bool, len(dirs))
 	for _, dir := range dirs {
 		if dir != "." && !localPath(dir) {
-			return nil, fmt.Errorf("недопустимая папка %q", dir)
+			return nil, fmt.Errorf("недопустимая директория %q", dir)
 		}
 		if node := tree.dirs[dir]; node == nil || node.count == 0 {
-			return nil, fmt.Errorf("в папке %q нет подготовленных TXT для реплик профиля", dir)
+			return nil, fmt.Errorf("в директории %q нет подготовленных TXT для реплик профиля", dir)
 		}
 		selected[dir] = true
 	}

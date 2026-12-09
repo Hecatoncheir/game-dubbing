@@ -26,13 +26,13 @@ func profileDirectory(entry os.DirEntry) bool {
 }
 
 type steamSource struct {
-	Path      string `json:"path" jsonschema:"Относительный путь к WAV или папке с репликами только этого персонажа"`
+	Path      string `json:"path" jsonschema:"Относительный путь к WAV или директории с репликами только этого персонажа"`
 	Character string `json:"character" jsonschema:"Постоянный идентификатор персонажа во всех эпизодах"`
 }
 
 type steamImportArg struct {
 	AppID          string        `json:"app_id"`
-	Sources        []steamSource `json:"sources" jsonschema:"Файлы или папки выбранного эпизода и их персонажи"`
+	Sources        []steamSource `json:"sources" jsonschema:"Файлы или директории выбранного эпизода и их персонажи"`
 	SourceLanguage string        `json:"source_language,omitempty" jsonschema:"Язык оригинала для нового профиля, по умолчанию en"`
 	Apply          bool          `json:"apply,omitempty" jsonschema:"Записать исходники и профиль; по умолчанию только проверить"`
 }
@@ -162,7 +162,7 @@ func scanSteamSources(ctx context.Context, g steam.Game, in steamImportArg) ([]s
 		}
 	}
 	if len(rows) == 0 {
-		return nil, errors.New("укажите в sources хотя бы одну папку или файл с репликами")
+		return nil, errors.New("укажите в sources хотя бы одну директорию или файл с репликами")
 	}
 	return rows, nil
 }

@@ -39,7 +39,7 @@ func TestMenuWrapKeepsSelectionAndColumns(t *testing.T) {
 func TestListWrapFitsSelectedPath(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	path := "каталог/оченьдлинныйфайлбезпробелов.wav"
-	rows := listPage([]string{"Папки"}, 50, 49, 15, 4, func(i int) string {
+	rows := listPage([]string{"Директории"}, 50, 49, 15, 4, func(i int) string {
 		if i == 49 {
 			return path
 		}

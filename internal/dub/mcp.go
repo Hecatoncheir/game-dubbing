@@ -15,7 +15,7 @@ import (
 
 type dubbingMCP struct{ games string }
 type gameArg struct {
-	Game string `json:"game" jsonschema:"Имя папки игры внутри Games"`
+	Game string `json:"game" jsonschema:"Имя директории игры внутри Games"`
 }
 type lineArg struct {
 	Engine string `json:"engine,omitempty" jsonschema:"Движок для предварительного просмотра текста синтеза"`
@@ -26,7 +26,7 @@ type searchArg struct {
 	Game      string `json:"game"`
 	Query     string `json:"query,omitempty" jsonschema:"Фрагмент ID или текста на исходном или русском языке"`
 	Character string `json:"character,omitempty"`
-	Folder    string `json:"folder,omitempty" jsonschema:"Относительная подпапка идентификаторов с учётом вложенности"`
+	Folder    string `json:"folder,omitempty" jsonschema:"Относительная вложенная директория идентификаторов с учётом вложенности"`
 	Offset    int    `json:"offset,omitempty"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"Размер страницы от 1 до 100, по умолчанию 20"`
 }
@@ -85,7 +85,7 @@ func runMCP(ctx context.Context, args []string) error {
 func (a dubbingMCP) server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "game-dubbing", Version: "1.0.0"}, nil)
 	registerTool(s, "list_steam_games", "Установленные игры в локальных библиотеках Steam.", true, steamGames)
-	registerTool(s, "inspect_steam_game", "Типы файлов и примеры путей в игре или выбранной папке.", true, inspectSteam)
+	registerTool(s, "inspect_steam_game", "Типы файлов и примеры путей в игре или выбранной директории.", true, inspectSteam)
 	registerTool(s, "prepare_steam_episode", "Проверить или импортировать отдельные WAV персонажей в профиль. По умолчанию только просмотр.", false, a.prepareSteam)
 	registerTool(s, "list_games", "Профили игр и последний сохранённый прогресс.", true, a.listGames)
 	registerTool(s, "search_lines", "Поиск по ID, персонажу, исходному, официальному и подготовленному тексту.", true, a.search)
@@ -93,9 +93,9 @@ func (a dubbingMCP) server() *mcp.Server {
 	registerTool(s, "list_review", "Реплики из «Требуют прослушивания» по убыванию ускорения, с причинами.", true, a.review)
 	registerTool(s, "compare_takes", "Записать в фоне пробные дубли одной реплики. Возвращает job для get_job. Готовые WAV и TXT сохраняются до select_take.", false, a.compare)
 	registerTool(s, "select_take", "Принять прослушанную пробу, оставить current или скопировать original.", false, a.selectTake)
-	registerTool(s, "list_dub_folders", "Показать подпапки подготовленных текстов и количество реплик для выбора перед переозвучкой.", true, a.listDubFolders)
-	registerTool(s, "estimate_redub_folders", "Прогноз переозвучки выбранных папок без запуска. Возвращает число WAV для копирования (copy), сохранения на месте (keep) и нового синтеза (synthesize).", true, a.estimateRedub)
-	registerTool(s, "start_job", "Запустить фоновую обработку профиля или выбранных папок. Для redub_folder можно заранее вызвать estimate_redub_folders с теми же папками и режимом.", false, a.start)
+	registerTool(s, "list_dub_folders", "Показать вложенные директории подготовленных текстов и количество реплик для выбора перед переозвучкой.", true, a.listDubFolders)
+	registerTool(s, "estimate_redub_folders", "Прогноз переозвучки выбранных директорий без запуска. Возвращает число WAV для копирования (copy), сохранения на месте (keep) и нового синтеза (synthesize).", true, a.estimateRedub)
+	registerTool(s, "start_job", "Запустить фоновую обработку профиля или выбранных директорий. Для redub_folder можно заранее вызвать estimate_redub_folders с теми же директориями и режимом.", false, a.start)
 	registerTool(s, "get_job", "Состояние задания, прогресс, последние действия, память и готовые пробы.", true, a.status)
 	registerTool(s, "list_jobs", "Задания выбранной игры, начиная с последних.", true, a.jobs)
 	registerTool(s, "stop_job", "Запросить штатную остановку после текущей единицы работы.", false, a.stop)
@@ -104,7 +104,7 @@ func (a dubbingMCP) server() *mcp.Server {
 }
 func (a dubbingMCP) root(game string) (string, error) {
 	if !localPath(game) || filepath.Base(game) != game {
-		return "", errors.New("укажите имя папки из list_games")
+		return "", errors.New("укажите имя директории из list_games")
 	}
 	dir := filepath.Join(a.games, game)
 	info, err := os.Lstat(dir)

@@ -69,7 +69,7 @@ func (p *profile) dubFolders() (*dubFolders, error) {
 	return tree, err
 }
 
-// Папки в очереди не пересекаются. Внутри каждой сохраняем порядок реплик профиля.
+// Директории в очереди не пересекаются. Внутри каждой сохраняем порядок реплик профиля.
 func (t *dubFolders) lines(p *profile, dirs ...string) []lineSpec {
 	var selected []lineSpec
 	for _, dir := range dirs {
@@ -83,13 +83,13 @@ func (t *dubFolders) lines(p *profile, dirs ...string) []lineSpec {
 }
 
 func folderRunKey(dirs []string) string {
-	// В путях из WalkDir нет двойного разделителя. Для одной папки остаётся прежний ключ.
+	// В путях из WalkDir нет двойного разделителя. Для одной директории остаётся прежний ключ.
 	return strings.Join(dirs, "//")
 }
 
 func renderFolders(ctx context.Context, root string, reuse bool, dirs ...string) error {
 	if len(dirs) == 0 {
-		return errors.New("не выбраны папки для озвучки")
+		return errors.New("не выбраны директории для озвучки")
 	}
 	return withRAM(ctx, func(ctx context.Context) error {
 		p, lock, err := lockProfile(root, "render")
@@ -103,7 +103,7 @@ func renderFolders(ctx context.Context, root string, reuse bool, dirs ...string)
 		}
 		for _, dir := range dirs {
 			if f := tree.dirs[dir]; f == nil || f.count == 0 {
-				return fmt.Errorf("в папке %s нет подготовленных TXT для реплик профиля", dir)
+				return fmt.Errorf("в директории %s нет подготовленных TXT для реплик профиля", dir)
 			}
 		}
 		selected := tree.lines(p, dirs...)
@@ -176,7 +176,7 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 	}
 	var takes folderTakes
 	if reuse {
-		activity.Action(ctx, "Поиск готовых дублей во всех папках игры")
+		activity.Action(ctx, "Поиск готовых дублей во всех директориях игры")
 		takes, err = p.indexFolderTakes(ctx)
 		if err != nil {
 			return err
@@ -317,7 +317,7 @@ func (p *profile) prepareFolderTake(ctx context.Context, l lineSpec, tone *recor
 	return old, "", nil
 }
 
-// Вложенная ссылка в translate могла бы перенаправить запись в соседнюю папку.
+// Вложенная ссылка в translate могла бы перенаправить запись в соседнюю директорию.
 func (p *profile) checkOutputFolder(id string) error {
 	dir := p.file(p.Paths.Translate, "")
 	for _, part := range strings.Split(path.Dir(id), "/") {
@@ -330,7 +330,7 @@ func (p *profile) checkOutputFolder(id string) error {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("папка вывода %s указывает на символическую ссылку", dir)
+			return fmt.Errorf("директория вывода %s указывает на символическую ссылку", dir)
 		}
 	}
 	return nil

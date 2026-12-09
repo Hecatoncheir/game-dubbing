@@ -107,7 +107,7 @@ var stages = []gameStage{
 	{"text", "Подготовить переводы"},
 	{"adapt", "Подготовить текст для дубляжа"},
 	{"render", "Озвучить реплики"},
-	{folderStage, "Озвучить папку"},
+	{folderStage, "Озвучить директорию"},
 	{"pack", "Собрать архив"},
 	{"review", reviewLabel},
 	stressAction,

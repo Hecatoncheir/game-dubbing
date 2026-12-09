@@ -35,14 +35,14 @@ func TestFolderMenuRecursiveSelection(t *testing.T) {
 	key("G")
 	key("l")
 	if m.folder.dir != "empty" || m.open() != nil || m.live != nil {
-		t.Fatal("пустая папка запустила обработку")
+		t.Fatal("пустая директория запустила обработку")
 	}
 	key("h")
 	key("g")
 	key("g")
 	key("j")
 	key("l")
-	if m.folder.dir != "act" || !strings.Contains(m.View(), "Озвучить эту папку · реплик: 2") {
+	if m.folder.dir != "act" || !strings.Contains(m.View(), "Озвучить эту директорию · реплик: 2") {
 		t.Fatal(m.View())
 	}
 	if got := m.folder.tree.lines(p, m.folder.dir); !slices.Equal(got, p.Lines[1:3]) {
@@ -58,12 +58,12 @@ func TestFolderMenuRecursiveSelection(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.folder.dir != "act" || m.folder.index != 1 {
-		t.Fatal("ожидался возврат к выбранной подпапке")
+		t.Fatal("ожидался возврат к выбранной вложенной директории")
 	}
 	key("k")
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil || m.live == nil || m.live.operation != folderStage || !strings.Contains(m.live.label, "texts/dub/act") {
-		t.Fatal("кнопка не запустила озвучку папки")
+		t.Fatal("кнопка не запустила озвучку директории")
 	}
 	m.live.cancel()
 }
@@ -83,7 +83,7 @@ func TestFolderRefreshCannotStartParent(t *testing.T) {
 	}
 	m.recheckNeeds = speech
 	if cmd := m.afterScan(m.library); cmd != nil || m.live != nil || m.folder.dir != "." || m.recheckNeeds != 0 {
-		t.Fatal("обновление должно отменить запуск исчезнувшей папки")
+		t.Fatal("обновление должно отменить запуск исчезнувшей директории")
 	}
 }
 
@@ -102,7 +102,7 @@ func TestFolderMenuStartsMarkedEpisodesInOrder(t *testing.T) {
 	press := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
 	press(tea.KeyRight)
 	press(tea.KeyDown)
-	press(tea.KeySpace) // Сначала отмечена вложенная папка.
+	press(tea.KeySpace) // Сначала отмечена вложенная директория.
 	press(tea.KeyLeft)
 	press(tea.KeyDown)
 	press(tea.KeyDown)
@@ -112,7 +112,7 @@ func TestFolderMenuStartsMarkedEpisodesInOrder(t *testing.T) {
 	press(tea.KeySpace) // Снять отметку и выставить снова.
 	press(tea.KeySpace)
 	press(tea.KeyUp)
-	press(tea.KeySpace) // Родитель включает вложенную папку один раз.
+	press(tea.KeySpace) // Родитель включает вложенную директорию один раз.
 	press(tea.KeyRight)
 	press(tea.KeyDown)
 	press(tea.KeySpace)
@@ -129,7 +129,7 @@ func TestFolderMenuStartsMarkedEpisodesInOrder(t *testing.T) {
 	}
 	press(tea.KeyEnter)
 	if m.live == nil || !strings.Contains(m.live.label, strings.Join(want, ", ")) {
-		t.Fatal("Enter на строке папки должен запускать весь выбор")
+		t.Fatal("Enter на строке директории должен запускать весь выбор")
 	}
 	m.live.cancel()
 }
@@ -186,7 +186,7 @@ func TestFolderEstimateFollowsSelectionAndIgnoresOldResults(t *testing.T) {
 	}
 	m.Update(current())
 	if !strings.Contains(m.View(), "скопировать 0 · оставить на месте 0 · озвучить 1") || m.live != nil {
-		t.Fatal("ожидался прогноз выбранной папки до запуска", m.View())
+		t.Fatal("ожидался прогноз выбранной директории до запуска", m.View())
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
 	if cmd == nil || m.estimate.reuse || m.estimate.result != nil {

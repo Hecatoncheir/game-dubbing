@@ -21,7 +21,7 @@ import (
 
 type startArg struct {
 	redubArg
-	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для переозвучки выбранных папок, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
+	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для переозвучки выбранных директорий, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
 }
 type variant struct {
 	Engine  string `json:"engine" jsonschema:"spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
@@ -116,7 +116,7 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 		return nil, errors.New("неизвестная операция")
 	}
 	if in.Operation == "render_missing" && in.Folder != "" && !localPath(in.Folder) {
-		return nil, errors.New("недопустимая папка")
+		return nil, errors.New("недопустимая директория")
 	}
 	if _, err := modelOptions(ctx, in.Engine, in.Device); err != nil {
 		return nil, err

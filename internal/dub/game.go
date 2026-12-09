@@ -487,7 +487,7 @@ func processProfileInFolder(ctx context.Context, root, stage, steam, folder stri
 			}
 		}
 		if !found {
-			return fmt.Errorf("в папке %s нет реплик профиля", folder)
+			return fmt.Errorf("в директории %s нет реплик профиля", folder)
 		}
 		if len(p.focus) == 0 {
 			return p.save()

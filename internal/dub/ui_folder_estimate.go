@@ -50,7 +50,7 @@ func (m *dashboard) syncFolderEstimate() tea.Cmd {
 	root, send := f.root, m.send
 	return func() tea.Msg {
 		defer cancel()
-		// Пока пользователь быстро отмечает несколько папок, диск не трогаем.
+		// Пока пользователь быстро отмечает несколько директорий, диск не трогаем.
 		timer := time.NewTimer(200 * time.Millisecond)
 		defer timer.Stop()
 		select {
