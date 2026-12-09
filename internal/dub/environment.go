@@ -112,13 +112,15 @@ func needed(p *profile, stage string) needs {
 			}
 		}
 	}
-	if stage == "pack" && (!p.allVoicesReady() || p.Progress.Pending != 0) {
-		return n
-	}
-	if (stage == "build" || stage == "pack") && p.Progress.Archive != "ready" {
-		for _, f := range p.Package.Files {
+	if (stage == "build" && (p.Progress.Archive != "ready" || p.Progress.Pending > 0)) || (stage == "pack" && !p.Progress.archiveCurrent()) {
+		pkg := p.Package
+		if stage == "pack" {
+			pkg = p.availablePackage()
+		}
+		for _, f := range pkg.Files {
 			if f.Format != "wav" {
 				n |= vorbis
+				break
 			}
 		}
 	}
@@ -249,7 +251,7 @@ func environmentStatus(ctx context.Context) (environment, error) {
 		{"FFmpeg", voices | speech | asr | vorbis | training, ffmpegReady, "ffmpeg"},
 		{"FFmpeg · libsoxr", voices | speech, strings.Contains(conf, "--enable-libsoxr"), "ffmpeg"},
 		{"FFmpeg · libvorbis", vorbis, strings.Contains(conf, "--enable-libvorbis"), "ffmpeg"},
-		{"ffprobe", speech, onPath("ffprobe"), "ffmpeg"},
+		{"ffprobe", speech | vorbis, onPath("ffprobe"), "ffmpeg"},
 		{"Rubber Band", fitAudio, onPath("rubberband"), "rubberband"},
 		{"ONNX Runtime · " + models.DeviceFrom(ctx).Speech().String(), voices, s.Runtime, "encoder"},
 		{"OpenVoice V2 · отпечатки", voices, s.Encoder, "encoder"},

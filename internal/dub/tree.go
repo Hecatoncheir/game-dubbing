@@ -96,16 +96,16 @@ func (p *profile) treeEntries(ctx context.Context) ([]treeEntry, error) {
 }
 
 // Проверка и упаковка вычисляют подпись одних и тех же путей и байтов.
-func (p *profile) packTree(ctx context.Context, z *zip.Writer) (string, int, error) {
+func (p *profile) packTree(ctx context.Context, z *zip.Writer) (archivePlan, int, error) {
 	entries, err := p.treeEntries(ctx)
 	if err != nil {
-		return "", 0, err
+		return archivePlan{}, 0, err
 	}
 	hashes := make([]string, 0, len(entries))
 	buf := make([]byte, 128<<10)
 	for i, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return "", 0, err
+			return archivePlan{}, 0, err
 		}
 		h := sha256.New()
 		var dst io.Writer = h
@@ -115,7 +115,7 @@ func (p *profile) packTree(ctx context.Context, z *zip.Writer) (string, int, err
 			header.SetMode(entry.Mode.Perm() | (entry.Mode & os.ModeDir))
 			w, err := z.CreateHeader(&header)
 			if err != nil {
-				return "", 0, err
+				return archivePlan{}, 0, err
 			}
 			dst = io.MultiWriter(w, h)
 		}
@@ -123,11 +123,24 @@ func (p *profile) packTree(ctx context.Context, z *zip.Writer) (string, int, err
 			continue
 		}
 		if err = copyTreeFile(ctx, p.file(p.Package.Tree, entry.Name), dst, buf); err != nil {
-			return "", 0, err
+			return archivePlan{}, 0, err
 		}
 		hashes = append(hashes, fmt.Sprintf("%x", h.Sum(nil)))
 	}
-	return signature("tree-v1", p.Package, entries, hashes), len(entries), nil
+	plan := archivePlan{packageSpec: p.Package, input: signature("tree-v1", p.Package, entries, hashes), lines: len(p.Lines)}
+	if p.Package.Tree == p.Paths.Translate {
+		names := make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			names[entry.Name] = true
+		}
+		plan.lines = 0
+		for _, l := range p.Lines {
+			if names[l.ID+".wav"] {
+				plan.lines++
+			}
+		}
+	}
+	return plan, len(entries), nil
 }
 
 func copyTreeFile(ctx context.Context, path string, w io.Writer, buf []byte) error {

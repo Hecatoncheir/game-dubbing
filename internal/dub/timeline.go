@@ -14,8 +14,22 @@ type timelineClip struct {
 	SourceStart *int `yaml:"source_start_frame,omitempty" json:",omitempty"`
 }
 type timelineSpec struct {
-	Original string
-	Clips    []timelineClip
+	Original     string
+	Clips        []timelineClip
+	keepOriginal []timelineClip
+}
+
+func (t timelineSpec) available(has func(string) bool) timelineSpec {
+	clips := t.Clips
+	t.Clips = nil
+	for _, c := range clips {
+		if has(c.Line) {
+			t.Clips = append(t.Clips, c)
+		} else {
+			t.keepOriginal = append(t.keepOriginal, c)
+		}
+	}
+	return t
 }
 
 type pcm16 struct {
@@ -108,6 +122,16 @@ func (p *profile) mixTimeline(ctx context.Context, t timelineSpec) ([]byte, int,
 		}
 		if err = base.overlay(sum, clip, s); err != nil {
 			return nil, 0, err
+		}
+	}
+	// В общей дорожке нельзя выделить одного из наложившихся актёров.
+	// Если его дубля ещё нет, в пересечении оставляем исходный звук целиком.
+	for _, clip := range t.keepOriginal {
+		if clip.Start < 0 || clip.End <= clip.Start || clip.End > base.frames() {
+			return nil, 0, fmt.Errorf("%s: интервал за пределами дорожки", clip.Line)
+		}
+		for i := clip.Start * base.channels; i < clip.End*base.channels; i++ {
+			sum[i] = int32(int16(le.Uint16(base.samples[2*i:])))
 		}
 	}
 	// Между интервалами остаются исходные дыхание, паузы и эффекты.

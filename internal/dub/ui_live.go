@@ -99,7 +99,10 @@ func newRunProgress(label, stage string, games []gameEntry) *runProgress {
 			}
 		}
 		total, ready := p.Package.workUnits(), 0
-		if p.Progress.Archive == "ready" {
+		if stage == "pack" {
+			total = p.availablePackage().workUnits()
+		}
+		if (stage == "pack" && p.Progress.archiveCurrent()) || (p.Progress.Archive == "ready" && p.Progress.Pending == 0) {
 			ready = total
 		}
 		put(packStage, ready, total)

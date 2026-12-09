@@ -114,7 +114,7 @@ func (p *profile) report() {
 		return
 	}
 	fmt.Printf("  Архив · %s\n", archiveLabel(s.Archive))
-	if s.Archive == "ready" {
+	if s.archiveCurrent() {
 		fmt.Println(" ", p.file(p.Paths.Dist, p.Package.Archive))
 	}
 	for _, l := range p.Lines {
@@ -303,10 +303,13 @@ func (p *profile) inspect(ctx context.Context) error {
 	p.Progress.Lines = lines
 	p.summarize()
 	p.Progress.Archive = "pending"
-	if (p.treeOnly() || p.allVoicesReady()) && p.Progress.Pending == 0 && p.Progress.ArchiveInput != "" && p.Progress.ArchiveInput == p.archiveInput(ctx) {
-		h, e := fileDigest(p.file(p.Paths.Dist, p.Package.Archive))
-		if e == nil && h == p.Progress.ArchiveHash {
-			p.Progress.Archive = "ready"
+	if p.Progress.ArchiveInput != "" {
+		plan, err := p.archivePlan(ctx, lines)
+		if err == nil && p.Progress.ArchiveInput == plan.input {
+			h, err := fileDigest(p.file(p.Paths.Dist, p.Package.Archive))
+			if err == nil && h == p.Progress.ArchiveHash {
+				p.Progress.Archive = plan.status(len(p.Lines))
+			}
 		}
 	}
 	return ctx.Err()
@@ -565,9 +568,6 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 	}
 	if err := nextUnit(ctx); err != nil {
 		return err
-	}
-	if !p.treeOnly() && (!p.allVoicesReady() || p.Progress.Pending != 0) {
-		return fmt.Errorf("для упаковки нужны все голоса и реплики, осталось озвучить %d", p.Progress.Pending)
 	}
 	if err := p.pack(ctx, steam); err != nil {
 		err = activity.CommandError(ctx, err)

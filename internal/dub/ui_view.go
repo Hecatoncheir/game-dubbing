@@ -48,6 +48,8 @@ func archiveLabel(s string) string {
 	switch s {
 	case "ready":
 		return "готов"
+	case "partial":
+		return "собран с частью озвучки"
 	case "blocked":
 		return "ошибка сборки"
 	default:
@@ -79,8 +81,8 @@ func profileDetails(p *profile) []string {
 		return append(lines, "Добавьте реплики в lines для сборки.")
 	}
 	archive := "Архив · " + archiveLabel(s.Archive)
-	if s.Archive == "ready" {
-		archive = "ZIP · " + clean(p.file(p.Paths.Dist, p.Package.Archive))
+	if s.archiveCurrent() {
+		archive += " · " + clean(p.file(p.Paths.Dist, p.Package.Archive))
 	}
 	lines = append(lines, archive)
 	for _, l := range p.Lines {
