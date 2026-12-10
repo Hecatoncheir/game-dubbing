@@ -78,12 +78,17 @@ def synthesize(model, req):
     prompt = model.create_voice_clone_prompt((wave, model.sampling_rate), ref_text, preprocess_prompt=False)
     cfg = OmniVoiceGenerationConfig(num_step=40, denoise=False, postprocess_output=False,
                                     pad_duration=0, fade_duration=.015)
-    torch.manual_seed(14101)
+    torch.manual_seed(req["seed"])
     y = model.generate(text=req["text"], language="ru", voice_clone_prompt=prompt,
                        generation_config=cfg)[0].reshape(-1)
-    if not len(y) or not np.isfinite(y).all() or np.max(np.abs(y)) < .0001:
-        raise ValueError("OmniVoice вернула пустой дубль")
+    if not np.isfinite(y).all():
+        raise ValueError("OmniVoice вернула некорректные отсчёты")
+    # При подгонке Go считает отсчёты до 32 PCM16 технической тишиной.
+    # Требуем в сумме 10 мс выше порога, чтобы одного щелчка было недостаточно.
+    if np.count_nonzero(np.abs(y) >= 33 / 32768) < math.ceil(model.sampling_rate / 100):
+        return False
     sf.write(req["output"], y, model.sampling_rate, subtype="PCM_16")
+    return True
 
 
 def reply(**fields):
@@ -109,8 +114,10 @@ def serve():
                 model = wrapped.unload().eval()
                 wrapped = None
             active = path
-        synthesize(model, req)
-        reply(ready=True)
+        if synthesize(model, req):
+            reply(ready=True)
+        else:
+            reply(inaudible=True)
 
 
 if mode == "serve":

@@ -242,7 +242,11 @@ func PrepareCosy(ctx context.Context) (*CosyRuntime, error) {
 func (c *CosyRuntime) Synthesize(ctx context.Context, reference, text, output, adapter, transcript, voice string, budget uint64) error {
 	// Вход энкодера CosyVoice ограничен 30 секундами и частотой от 16 кГц.
 	if c.fish || c.omni || c.speroSource != "" {
-		return c.request(ctx, budget, cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript, Voice: voice})
+		req := cosyRequest{Reference: reference, Text: text, Output: output, Adapter: adapter, Transcript: transcript, Voice: voice}
+		if c.omni {
+			return synthesizeOmni(ctx, req, func(req cosyRequest) error { return c.request(ctx, budget, req) })
+		}
+		return c.request(ctx, budget, req)
 	}
 	ref := filepath.Join(filepath.Dir(output), "reference.wav")
 	if err := modelCommand(ctx, nil, "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", reference, "-t", "29.9", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", ref); err != nil {

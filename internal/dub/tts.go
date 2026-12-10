@@ -206,7 +206,11 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 	}
 	activity.Printf(ctx, "%s · %s · %s · текст для синтеза: «%s»\n", engine, character, mode, prompt)
 	out := filepath.Join(dir, "synth.wav")
-	return out, p.synthesizeCosy(ctx, reference, prompt, out, adapter, transcript, voice)
+	err := p.synthesizeCosy(ctx, reference, prompt, out, adapter, transcript, voice)
+	if errors.Is(err, models.ErrInaudible) {
+		return "", fmt.Errorf("%w: %w", errUnusableTake, err)
+	}
+	return out, err
 }
 
 func (p *profile) closeCosy() {

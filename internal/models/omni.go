@@ -3,8 +3,12 @@ package models
 import (
 	"context"
 	_ "embed"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+
+	"game-dubbing/internal/activity"
 )
 
 //go:embed omni_requirements.txt
@@ -15,6 +19,25 @@ var omniScript string
 
 //go:embed omni_train.py
 var omniTrainScript string
+
+var ErrInaudible = errors.New("в дубле нет слышимого сигнала")
+
+func synthesizeOmni(ctx context.Context, req cosyRequest, generate func(cosyRequest) error) error {
+	const attempts = 3
+	for i := range attempts {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		req.Seed = 14101 + i
+		if i > 0 {
+			activity.Retryf(ctx, "OmniVoice · предыдущий дубль неслышен · попытка %d/%d с seed=%d\n", i+1, attempts, req.Seed)
+		}
+		if err := generate(req); !errors.Is(err, ErrInaudible) {
+			return err
+		}
+	}
+	return fmt.Errorf("OmniVoice: %w после %d попыток", ErrInaudible, attempts)
+}
 
 var omniPython = speechPackage{
 	repo:         "k2-fsa/OmniVoice",

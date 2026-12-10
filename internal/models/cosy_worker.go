@@ -39,6 +39,7 @@ func TrackCosyPID(ctx context.Context, pid *atomic.Int64) context.Context {
 }
 
 type cosyRequest struct {
+	Seed       int    `json:"seed,omitempty"`
 	Voice      string `json:"voice,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
 	Reference  string `json:"reference"`
@@ -130,8 +131,8 @@ func (c *CosyRuntime) startWorker(ctx context.Context, budget uint64) error {
 
 func (w *cosyWorker) reply() error {
 	var r struct {
-		Ready, OOM, Unavailable bool
-		Error                   string
+		Ready, OOM, Unavailable, Inaudible bool
+		Error                              string
 	}
 	if err := w.replies.Decode(&r); err != nil {
 		return fmt.Errorf("ответ процесса синтеза: %w", err)
@@ -141,6 +142,9 @@ func (w *cosyWorker) reply() error {
 	}
 	if r.Unavailable {
 		return fmt.Errorf("%w: %s", ErrDeviceUnavailable, r.Error)
+	}
+	if r.Inaudible {
+		return ErrInaudible
 	}
 	if !r.Ready {
 		return fmt.Errorf("синтезатор: %s", r.Error)
@@ -156,7 +160,7 @@ func (c *CosyRuntime) request(ctx context.Context, budget uint64, req cosyReques
 
 func (c *CosyRuntime) exchange(parent, call context.Context, budget uint64, req cosyRequest) (err error) {
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrInaudible) {
 			c.Close()
 		}
 	}()
