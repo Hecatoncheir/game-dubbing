@@ -93,7 +93,7 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	}
 	dirs := []string{"episode-05", "episode-06", "episode-07"}
 	ctx := withEngine(context.Background(), sileroTTS)
-	tree, err := p.dubFolders()
+	tree, err := p.dubFolders(allPrepared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,12 +128,12 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 		}
 	}
 	first := activity.Observe(activity.WithGracefulStop(ctx, stop), observe)
-	if err := renderFolders(first, root, true, dirs...); !activity.Canceled(err) {
+	if err := renderFolders(first, root, allPrepared, true, dirs...); !activity.Canceled(err) {
 		t.Fatalf("ожидалась остановка после первой реплики: %v", err)
 	}
 	checkEstimate(true, folderEstimate{resumed: 1, copied: 2})
 	checkEstimate(false, folderEstimate{synth: 3})
-	if err := renderFolders(activity.Observe(ctx, observe), root, true, dirs...); err != nil {
+	if err := renderFolders(activity.Observe(ctx, observe), root, allPrepared, true, dirs...); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(recorded, []string{"hero · episode-05/a", "hero · episode-06/b", "hero · episode-07/c"}) {
@@ -175,6 +175,32 @@ func TestFolderQueueReusesNewestCompatibleWAVAndResumes(t *testing.T) {
 	_, used, err = p.prepareFolderTake(ctx, target, &recorder{}, nil)
 	if err != nil || used != "" {
 		t.Fatal("при принудительном синтезе нельзя брать готовый дубль", used, err)
+	}
+	// Две реплики требуют записи, у третьей уже лежит готовый свежий WAV.
+	missing := p.file(p.Paths.Translate, ids[0]+".wav")
+	broken := p.file(p.Paths.Translate, ids[2]+".wav")
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	write(broken, []byte("неполный WAV"))
+	ordinary, err := p.dubFolders(missingWAV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := estimateFolders(ctx, root, ordinary, dirs, true, nil)
+	if err != nil || n != (folderEstimate{copied: 2}) {
+		t.Fatalf("прогноз обычной озвучки: %+v, %v", n, err)
+	}
+	if err := renderFolders(ctx, root, missingWAV, true, dirs...); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{missing, broken} {
+		if hash, err := fileDigest(path); err != nil || hash != wantHash {
+			t.Fatalf("не восстановлен WAV %s: %v", path, err)
+		}
+	}
+	if st, err := os.Stat(file); err != nil || !st.ModTime().Equal(newest) {
+		t.Fatal("обычная озвучка заменила готовую запись", err)
 	}
 	for _, l := range p.Lines {
 		if err := os.Remove(p.file(p.Paths.Translate, l.ID+".wav")); err != nil {

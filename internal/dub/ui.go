@@ -130,6 +130,7 @@ var stages = []gameStage{
 	{"adapt", "Подготовить текст для дубляжа"},
 	{"render", "Озвучить реплики"},
 	{folderStage, "Озвучить директорию"},
+	{redubFolderStage, "Переозвучить директорию"},
 	{"pack", "Собрать архив"},
 	{"review", reviewLabel},
 	stressAction,
@@ -341,7 +342,11 @@ func (m *dashboard) start() tea.Cmd {
 		return nil
 	}
 	if s.id == folderStage {
-		m.browseFolders()
+		m.browseFolders(missingWAV)
+		return nil
+	}
+	if s.id == redubFolderStage {
+		m.browseFolders(allPrepared)
 		return nil
 	}
 	if s.id == "review" {

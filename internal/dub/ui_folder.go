@@ -12,6 +12,7 @@ import (
 
 type folderMenu struct {
 	root, dir      string
+	scope          folderScope
 	tree           *dubFolders
 	index          int      // Нулевая строка запускает озвучку.
 	marked         []string // Пути по алфавиту, без вложенных директорий уже выбранного каталога.
@@ -23,6 +24,13 @@ func (f *folderMenu) targets() []string {
 		return f.marked
 	}
 	return []string{f.dir}
+}
+
+func (f *folderMenu) emptyNotice() string {
+	if f.scope == missingWAV {
+		return "Нет подготовленных реплик, которым нужен WAV"
+	}
+	return "В директории нет подготовленных TXT для реплик профиля"
 }
 
 func (f *folderMenu) coveringFolder(dir string) string {
@@ -42,7 +50,7 @@ func (m *dashboard) toggleFolder() {
 	dir := f.tree.dirs[f.dir].children[f.index-1]
 	m.notice, m.failed = "", false
 	if f.tree.dirs[dir].count == 0 {
-		m.notice = "В директории нет подготовленных TXT для реплик профиля"
+		m.notice = f.emptyNotice()
 		return
 	}
 	if i, ok := slices.BinarySearch(f.marked, dir); ok {
@@ -58,8 +66,8 @@ func (m *dashboard) toggleFolder() {
 	slices.Sort(f.marked)
 }
 
-func (m *dashboard) browseFolders() {
-	m.folder = &folderMenu{root: m.current().root, dir: "."}
+func (m *dashboard) browseFolders(scope folderScope) {
+	m.folder = &folderMenu{root: m.current().root, dir: ".", scope: scope, forceSynthesis: scope == allPrepared}
 	m.page, m.scroll, m.notice, m.failed = folderPage, 0, "", false
 	m.refreshFolders()
 	if m.page == folderPage && len(m.folder.tree.dirs["."].children) > 0 {
@@ -73,7 +81,7 @@ func (m *dashboard) refreshFolders() {
 		m.page, m.recheckNeeds = gamesPage, 0
 		return
 	}
-	tree, err := g.profile.dubFolders()
+	tree, err := g.profile.dubFolders(f.scope)
 	if err != nil {
 		m.problem(err)
 		return
@@ -91,7 +99,7 @@ func (m *dashboard) refreshFolders() {
 	})
 	if len(f.marked) != before {
 		m.recheckNeeds = 0
-		m.notice = "Выбор изменился: в одной из отмеченных директорий больше нет подготовленных TXT"
+		m.notice = "Выбор изменился: в одной из отмеченных директорий больше нет реплик для этой операции"
 	}
 	f.tree = tree
 	f.index = min(f.index, len(tree.dirs[f.dir].children))
@@ -143,7 +151,7 @@ func (m *dashboard) startFolder() tea.Cmd {
 	f, g := m.folder, m.current()
 	dirs := slices.Clone(f.targets())
 	if len(f.marked) == 0 && f.tree.dirs[f.dir].count == 0 {
-		m.notice, m.failed = "В директории нет подготовленных TXT для реплик профиля", true
+		m.notice, m.failed = f.emptyNotice(), false
 		return nil
 	}
 	if m.env == nil {
@@ -156,12 +164,16 @@ func (m *dashboard) startFolder() tea.Cmd {
 	}
 	root := g.root
 	reuse := !f.forceSynthesis
-	label := g.name + " · Озвучка директории " + path.Join(g.profile.Paths.DubText, dirs[0])
-	if len(dirs) > 1 {
-		label = g.name + " · Озвучка директорий · " + strings.Join(dirs, ", ")
+	stage, operation := folderStage, "Озвучка"
+	if f.scope == allPrepared {
+		stage, operation = redubFolderStage, "Переозвучка"
 	}
-	return m.startLive(label, folderStage, []gameEntry{*g}, func(ctx context.Context) error {
-		return renderFolders(ctx, root, reuse, dirs...)
+	label := g.name + " · " + operation + " " + path.Join(g.profile.Paths.DubText, dirs[0])
+	if len(dirs) > 1 {
+		label = g.name + " · " + operation + " · " + strings.Join(dirs, ", ")
+	}
+	return m.startLive(label, stage, []gameEntry{*g}, func(ctx context.Context) error {
+		return renderFolders(ctx, root, f.scope, reuse, dirs...)
 	})
 }
 
@@ -170,23 +182,31 @@ func (m *dashboard) folderLines() []string {
 	node := f.tree.dirs[f.dir]
 	dirs := f.targets()
 	total := 0
+	var progress folderProgress
 	for _, dir := range dirs {
-		total += f.tree.dirs[dir].count
+		selected := f.tree.dirs[dir]
+		total += selected.count
+		progress.add(selected.progress)
 	}
-	hint := "В озвучку входят подготовленные реплики всех вложенных директорий."
-	action := "Озвучить эту директорию"
+	hint := "Озвучить подготовленные реплики, для которых ещё нет готового WAV."
+	verb, target := "Озвучить", "эту директорию"
+	if f.scope == allPrepared {
+		hint = "Повторно обработать все подготовленные реплики."
+		verb = "Переозвучить"
+	}
 	if len(f.marked) > 0 {
 		hint = fmt.Sprintf("Отмечено директорий: %d · реплик: %d", len(f.marked), total)
-		action = "Озвучить отмеченные директории"
+		target = "отмеченные директории"
 	}
-	if len(p.Progress.FolderRuns[folderRunKey(dirs)]) > 0 {
-		action = "Продолжить озвучку"
+	action := verb + " " + target
+	if f.scope == allPrepared && len(p.Progress.FolderRuns[folderRunKey(dirs)]) > 0 {
+		action = "Продолжить переозвучку"
 	}
-	mode := "Готовые дубли: использовать · U переключить"
+	mode := "Совпадающие дубли: копировать · U переключить"
 	if f.forceSynthesis {
-		mode = "Готовые дубли: озвучивать заново · U переключить"
+		mode = "Новый синтез каждой реплики в очереди · U переключить"
 	}
-	rows := []string{paint(accent, clean(path.Join(p.Paths.DubText, f.dir))+"/"), paint(muted, hint), mode}
+	rows := []string{paint(accent, clean(path.Join(p.Paths.DubText, f.dir))+"/"), paint(muted, hint), progress.label(), mode}
 	rows = append(rows, m.estimate.lines(total, m.bodyWidth())...)
 	return listPage(rows, len(node.children)+1, f.index, m.bodyWidth(), m.bodyHeight(), func(i int) string {
 		title := fmt.Sprintf("%s · реплик: %d", action, total)
@@ -196,7 +216,8 @@ func (m *dashboard) folderLines() []string {
 			if f.coveringFolder(dir) != "" {
 				mark = "[x]"
 			}
-			title = fmt.Sprintf("%s %s/ · %d", mark, clean(path.Base(dir)), f.tree.dirs[dir].count)
+			child := f.tree.dirs[dir]
+			title = fmt.Sprintf("%s %s/ · %s · в очереди %d", mark, clean(path.Base(dir)), child.progress.label(), child.count)
 		}
 		return title
 	})

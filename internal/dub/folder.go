@@ -16,33 +16,71 @@ import (
 	"game-dubbing/internal/models"
 )
 
-const folderStage = "render-folder"
+const (
+	folderStage      = "render-folder"
+	redubFolderStage = "redub-folder"
+)
+
+type folderScope int
+
+const (
+	allPrepared folderScope = iota
+	missingWAV
+)
 
 type dubFolder struct {
 	children []string
 	count    int
+	progress folderProgress
+}
+
+type folderProgress struct {
+	total, translated, wav int
+}
+
+func (s *folderProgress) add(other folderProgress) {
+	s.total += other.total
+	s.translated += other.translated
+	s.wav += other.wav
+}
+
+func (s folderProgress) label() string {
+	if s.total == 0 {
+		return "нет реплик"
+	}
+	return fmt.Sprintf("переведено %d%% · готово WAV %d%%", 100*s.translated/s.total, 100*s.wav/s.total)
+}
+
+func (p *profile) folderLineProgress(id string, hasPreparedText bool) folderProgress {
+	row := folderProgress{total: 1}
+	translated := p.Progress.Lines[id].Translated
+	if !translated && hasPreparedText {
+		// Вручную подготовленный текст иногда бывает единственным русским текстом реплики.
+		prepared, _ := readTextFile(p.file(p.Paths.DubText, id+".txt"))
+		translated = prepared != ""
+	}
+	if translated {
+		row.translated = 1
+	}
+	if archiveWAVCandidate(p.file(p.Paths.Translate, id+".wav")) {
+		row.wav = 1
+	}
+	return row
 }
 
 type dubFolders struct {
 	dirs  map[string]*dubFolder
 	files map[string]bool
+	scope folderScope
 }
 
 // Дерево берём с диска, а голос и оригинал сопоставляем по полному ID в профиле.
-func (p *profile) dubFolders() (*dubFolders, error) {
-	tree := &dubFolders{dirs: map[string]*dubFolder{".": {}}, files: make(map[string]bool)}
-	base, err := filepath.EvalSymlinks(p.file(p.Paths.DubText, ""))
-	if os.IsNotExist(err) {
-		return tree, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	known := make(map[string]bool, len(p.Lines))
-	for _, l := range p.Lines {
-		known[l.ID] = true
-	}
-	err = fs.WalkDir(os.DirFS(base), ".", func(rel string, entry fs.DirEntry, err error) error {
+func (p *profile) dubFolders(scope folderScope) (*dubFolders, error) {
+	tree := &dubFolders{dirs: map[string]*dubFolder{".": {}}, files: make(map[string]bool), scope: scope}
+	err := fs.WalkDir(os.DirFS(p.file(p.Paths.DubText, "")), ".", func(rel string, entry fs.DirEntry, err error) error {
+		if rel == "." && os.IsNotExist(err) {
+			return nil
+		}
 		if err != nil || rel == "." {
 			return err
 		}
@@ -53,20 +91,32 @@ func (p *profile) dubFolders() (*dubFolders, error) {
 			return nil
 		}
 		id, txt := strings.CutSuffix(rel, ".txt")
-		if !txt || !entry.Type().IsRegular() || !known[id] {
-			return nil
-		}
-		tree.files[id] = true
-		for {
-			tree.dirs[parent].count++
-			if parent == "." {
-				break
-			}
-			parent = path.Dir(parent)
+		if txt && entry.Type().IsRegular() {
+			tree.files[id] = true
 		}
 		return nil
 	})
-	return tree, err
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range p.Lines {
+		row := p.folderLineProgress(l.ID, tree.files[l.ID])
+		if scope == missingWAV && row.wav != 0 {
+			delete(tree.files, l.ID)
+		}
+		for dir := path.Dir(l.ID); ; dir = path.Dir(dir) {
+			if node := tree.dirs[dir]; node != nil {
+				node.progress.add(row)
+				if tree.files[l.ID] {
+					node.count++
+				}
+			}
+			if dir == "." {
+				break
+			}
+		}
+	}
+	return tree, nil
 }
 
 // Директории в очереди не пересекаются. Внутри каждой сохраняем порядок реплик профиля.
@@ -87,7 +137,7 @@ func folderRunKey(dirs []string) string {
 	return strings.Join(dirs, "//")
 }
 
-func renderFolders(ctx context.Context, root string, reuse bool, dirs ...string) error {
+func renderFolders(ctx context.Context, root string, scope folderScope, reuse bool, dirs ...string) error {
 	if len(dirs) == 0 {
 		return errors.New("не выбраны директории для озвучки")
 	}
@@ -97,32 +147,40 @@ func renderFolders(ctx context.Context, root string, reuse bool, dirs ...string)
 			return err
 		}
 		defer lock.Close()
-		tree, err := p.dubFolders()
+		tree, err := p.dubFolders(scope)
 		if err != nil {
 			return err
 		}
 		for _, dir := range dirs {
-			if f := tree.dirs[dir]; f == nil || f.count == 0 {
+			if f := tree.dirs[dir]; f == nil || scope == allPrepared && f.count == 0 {
 				return fmt.Errorf("в директории %s нет подготовленных TXT для реплик профиля", dir)
 			}
 		}
 		selected := tree.lines(p, dirs...)
-		activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Переозвучка · " + strings.Join(dirs, ", ")})
+		if len(selected) == 0 {
+			activity.Action(ctx, "Нет реплик для выбранной операции")
+			return nil
+		}
+		activity.Send(ctx, activity.Event{Game: filepath.Clean(root), Message: "Озвучка · " + strings.Join(dirs, ", ")})
 		if p.Progress.Lines == nil {
 			p.Progress.Lines = make(map[string]lineState)
 		}
-		if p.Progress.FolderRuns == nil {
-			p.Progress.FolderRuns = make(map[string]map[string]string)
-		}
+		// В обычной озвучке каждый записанный WAV сам служит контрольной точкой.
 		key := folderRunKey(dirs)
-		if p.Progress.FolderRuns[key] == nil {
-			p.Progress.FolderRuns[key] = make(map[string]string)
+		done := make(map[string]string)
+		if scope == allPrepared {
+			if p.Progress.FolderRuns == nil {
+				p.Progress.FolderRuns = make(map[string]map[string]string)
+			}
+			if p.Progress.FolderRuns[key] == nil {
+				p.Progress.FolderRuns[key] = done
+			}
+			done = p.Progress.FolderRuns[key]
 		}
-		done := p.Progress.FolderRuns[key]
 		err = resumeOnVRAM(ctx, func() int { return len(done) }, func(ctx context.Context) error {
 			return p.renderFolderLines(ctx, selected, done, reuse)
 		})
-		if err == nil {
+		if err == nil && scope == allPrepared {
 			delete(p.Progress.FolderRuns, key)
 		}
 		if activity.Canceled(nextUnit(ctx)) {

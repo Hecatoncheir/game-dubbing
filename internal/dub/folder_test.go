@@ -28,7 +28,7 @@ func TestFolderMenuRecursiveSelection(t *testing.T) {
 	}, page: stagesPage, width: 80, height: 24}
 	m.stage = slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == folderStage })
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.page != folderPage || m.folder.dir != "." || m.folder.tree.dirs["."].count != 4 {
+	if m.page != folderPage || m.folder.scope != missingWAV || m.folder.forceSynthesis || m.folder.dir != "." || m.folder.tree.dirs["."].count != 4 {
 		t.Fatal("дерево подготовленных текстов", m.page, m.folder)
 	}
 	key := func(s string) { m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
@@ -73,7 +73,7 @@ func TestFolderRefreshCannotStartParent(t *testing.T) {
 	m := &dashboard{ctx: context.Background(), library: library{
 		games: []gameEntry{{root: p.root, profile: p}}, env: environment{},
 	}}
-	m.browseFolders()
+	m.browseFolders(allPrepared)
 	m.openFolder()
 	if m.folder.dir != "s" {
 		t.Fatal(m.folder.dir)
@@ -84,6 +84,52 @@ func TestFolderRefreshCannotStartParent(t *testing.T) {
 	m.recheckNeeds = speech
 	if cmd := m.afterScan(m.library); cmd != nil || m.live != nil || m.folder.dir != "." || m.recheckNeeds != 0 {
 		t.Fatal("обновление должно отменить запуск исчезнувшей директории")
+	}
+}
+
+func TestFolderMenuShowsRecursiveProgress(t *testing.T) {
+	p := &profile{root: t.TempDir(), spec: spec{
+		Paths: gamePaths{DubText: "texts", Translate: "audio"},
+		Progress: progress{Lines: map[string]lineState{
+			"other/one": {Translated: true},
+		}},
+	}}
+	for _, id := range []string{"act/sub/one", "act/missing/two", "act/three", "other/one"} {
+		p.Lines = append(p.Lines, lineSpec{ID: id})
+	}
+	for _, id := range []string{"act/sub/one", "empty/unknown", "other/one"} {
+		if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte("Да!")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"act/sub/one", "empty/unknown", "other/one"} {
+		if err := atomicWrite(p.file(p.Paths.Translate, id+".wav"), testPCM(1, 1, 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := atomicWrite(p.file(p.Paths.Translate, "act/three.wav"), []byte("повреждён")); err != nil {
+		t.Fatal(err)
+	}
+	m := &dashboard{ctx: context.Background(), library: library{games: []gameEntry{{root: p.root, profile: p}}}, width: 110, height: 30}
+	m.browseFolders(allPrepared)
+	view := m.View()
+	for _, label := range []string{
+		"act/ · переведено 33% · готово WAV 33%",
+		"empty/ · нет реплик",
+		"other/ · переведено 100% · готово WAV 100%",
+	} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("в меню отсутствует %q\n%s", label, view)
+		}
+	}
+	m.folder.marked = []string{"act", "other"}
+	if !strings.Contains(m.View(), "переведено 50% · готово WAV 50%") {
+		t.Fatal(m.View())
+	}
+	m.folder.marked = nil
+	m.openFolder()
+	if !strings.Contains(m.View(), "sub/ · переведено 100% · готово WAV 100%") {
+		t.Fatal(m.View())
 	}
 }
 
@@ -98,7 +144,7 @@ func TestFolderMenuStartsMarkedEpisodesInOrder(t *testing.T) {
 	m := &dashboard{ctx: context.Background(), library: library{
 		games: []gameEntry{{name: "Пример", root: p.root, profile: p}}, env: environment{},
 	}, width: 90, height: 24}
-	m.browseFolders()
+	m.browseFolders(allPrepared)
 	press := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
 	press(tea.KeyRight)
 	press(tea.KeyDown)
@@ -144,7 +190,7 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	if err := p.save(); err != nil {
 		t.Fatal(err)
 	}
-	if err := renderFolders(ctx, p.root, true, "s"); err != nil {
+	if err := renderFolders(ctx, p.root, allPrepared, true, "s"); err != nil {
 		t.Fatal(err)
 	}
 	p, err := readProfile(p.root, "render")
@@ -154,10 +200,13 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 	if err := acceptReview(p.root, item, originalChoice); err != nil {
 		t.Fatal(err)
 	}
+	if err := renderFolders(ctx, p.root, missingWAV, false, "s"); err != nil {
+		t.Fatalf("обычная озвучка должна пропустить выбранный оригинал: %v", err)
+	}
 	if err := atomicWrite(p.file(p.Paths.DubText, id+".txt"), []byte(" \n")); err != nil {
 		t.Fatal(err)
 	}
-	err = renderFolders(ctx, p.root, true, "s")
+	err = renderFolders(ctx, p.root, allPrepared, true, "s")
 	if err == nil || !strings.Contains(err.Error(), "пустой текст") {
 		t.Fatal("новый запуск должен переозвучивать даже готовые реплики", err)
 	}
@@ -173,7 +222,11 @@ func TestFolderResumesOnlyMatchingWAV(t *testing.T) {
 func TestFolderEstimateFollowsSelectionAndIgnoresOldResults(t *testing.T) {
 	p, _, _ := reviewFixture(t)
 	m := &dashboard{ctx: context.Background(), library: library{games: []gameEntry{{root: p.root, profile: p}}}, width: 90, height: 24}
-	m.browseFolders()
+	m.stage = slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == redubFolderStage })
+	m.start()
+	if m.page != folderPage || m.folder.scope != allPrepared || !m.folder.forceSynthesis {
+		t.Fatal("переозвучка должна открывать выбор всех подготовленных реплик с новым синтезом")
+	}
 	first := m.syncFolderEstimate()
 	old := m.estimate
 	_, current := m.Update(tea.KeyMsg{Type: tea.KeySpace})
@@ -189,7 +242,7 @@ func TestFolderEstimateFollowsSelectionAndIgnoresOldResults(t *testing.T) {
 		t.Fatal("ожидался прогноз выбранной директории до запуска", m.View())
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
-	if cmd == nil || m.estimate.reuse || m.estimate.result != nil {
+	if cmd == nil || !m.estimate.reuse || m.estimate.result != nil {
 		t.Fatal("переключение U должно обновить прогноз")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})

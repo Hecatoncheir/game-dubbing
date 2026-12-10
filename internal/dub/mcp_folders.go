@@ -28,7 +28,7 @@ func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (objec
 	if err != nil {
 		return nil, err
 	}
-	tree, err := p.dubFolders()
+	tree, err := p.dubFolders(allPrepared)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (a dubbingMCP) folderSelection(in redubArg) (*profile, *dubFolders, []strin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	tree, err := p.dubFolders()
+	tree, err := p.dubFolders(allPrepared)
 	if err != nil {
 		return nil, nil, nil, err
 	}

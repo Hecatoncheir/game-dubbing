@@ -53,7 +53,11 @@ func estimateFolders(ctx context.Context, root string, tree *dubFolders, dirs []
 func (p *profile) estimateFolders(ctx context.Context, tree *dubFolders, dirs []string, reuse bool, progress func(int)) (folderEstimate, error) {
 	var counts folderEstimate
 	lines := tree.lines(p, dirs...)
-	pending, _, err := p.pendingFolderLines(ctx, lines, p.Progress.FolderRuns[folderRunKey(dirs)], reuse)
+	var completed map[string]string
+	if tree.scope == allPrepared {
+		completed = p.Progress.FolderRuns[folderRunKey(dirs)]
+	}
+	pending, _, err := p.pendingFolderLines(ctx, lines, completed, reuse)
 	if err != nil {
 		return counts, err
 	}

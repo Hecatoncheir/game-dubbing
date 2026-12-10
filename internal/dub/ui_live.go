@@ -52,7 +52,7 @@ func newRunProgress(label, stage string, games []gameEntry) *runProgress {
 		}
 		root := filepath.Clean(g.root)
 		r.names[root] = g.name
-		if stage == folderStage || stage == improveStage {
+		if stage == folderStage || stage == redubFolderStage || stage == improveStage {
 			continue // Объём каждой стадии сообщит обработчик выбранной директории.
 		}
 		put := func(stage string, done, total int) { r.plan[workKey{root, stage}] = count{done, total} }
