@@ -128,8 +128,12 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 	if in.Operation == "render_missing" && in.Folder != "" && !localPath(in.Folder) {
 		return nil, errors.New("недопустимая директория")
 	}
-	if _, err := modelOptions(ctx, in.Engine, in.Device); err != nil {
+	selected, err := modelOptions(ctx, in.Engine, in.Device)
+	if err != nil {
 		return nil, err
+	}
+	if (in.Operation == "lora" || in.Operation == improveStage) && !engineFrom(selected).supportsLoRA() {
+		return nil, fmt.Errorf("%s не поддерживает обучение LoRA", engineFrom(selected))
 	}
 	return a.launch(in.Game, jobRequest{Start: in})
 }

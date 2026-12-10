@@ -27,6 +27,8 @@ func TestEngineSelectionAndInstallOffer(t *testing.T) {
 		{[]string{"--tts=cosyvoice3"}, cosyVoice, models.CosyAuto},
 		{[]string{"--tts=qwen3-tts"}, qwenTTS, models.Hybrid},
 		{[]string{"--tts=silero"}, sileroTTS, models.Hybrid},
+		{[]string{"--tts=mms-tts-rus"}, mmsRussian, models.CPU},
+		{[]string{"--tts=piper"}, piperTTS, models.CPU},
 		{[]string{"--device", "cpu", "--tts=qwen3-tts"}, qwenTTS, models.CPU},
 		{[]string{"--tts", "cosyvoice3", "--device=gpu"}, cosyVoice, models.GPU},
 	} {

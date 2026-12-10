@@ -25,6 +25,7 @@ type options struct {
 	maxSpeed                                   *float64
 	reference, output, text, previous, english string
 	subtitle                                   string
+	piperVoice                                 string
 }
 
 func parseArgs(args []string) (options, error) {
@@ -38,6 +39,7 @@ func parseArgs(args []string) (options, error) {
 	flags.Bool("exact-text", true, "Для совместимости. Русский текст всегда озвучивается дословно.")
 	flags.StringVar(&o.english, "english", "", "Исходная реплика для сопоставления смысловых частей и интонации")
 	flags.StringVar(&o.previous, "previous", "", "Готовая озвучка исходного русского текста тем же голосом")
+	flags.StringVar(&o.piperVoice, "piper-voice", "", "Голос Piper: denis, dmitri, irina или ruslan")
 	flags.BoolVar(&o.noIntonation, "no-intonation", false, "Только подогнать длительность и паузы")
 	flags.BoolVar(&o.transferPitch, "transfer-pitch", false, "Перенести мелодику оригинала на обычную речь")
 	flags.BoolVar(&o.forceWhisper, "whisper", false, "Озвучить шёпотом для ручной проверки")
@@ -102,7 +104,11 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 			}
 			idx := slices.IndexFunc(engineChoices[:], func(e ttsEngine) bool { return e.id() == id })
 			if idx < 0 {
-				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите fish-s2-pro, omnivoice, spero-1, voxcpm2, cosyvoice3, qwen3-tts или silero", value)
+				ids := make([]string, 0, len(engineChoices))
+				for _, engine := range engineChoices {
+					ids = append(ids, engine.id())
+				}
+				return ctx, nil, fmt.Errorf("неизвестный движок %q, выберите %s", value, strings.Join(ids, ", "))
 			}
 			ctx = withEngine(ctx, engineChoices[idx])
 		case "--device":
@@ -121,6 +127,9 @@ func deviceArgs(ctx context.Context, args []string) (context.Context, []string, 
 		}
 	}
 	ctx = models.WithDefaultDevice(ctx, engineFrom(ctx).defaultDevice())
+	if engineFrom(ctx).presetVoice() && models.DeviceFrom(ctx) == models.CosyAuto {
+		ctx = models.WithDevice(ctx, models.CPU)
+	}
 	if models.DeviceFrom(ctx) == models.CosyAuto && !engineFrom(ctx).curatedLoRA() {
 		return ctx, nil, errors.New("режим cosy-auto доступен для OmniVoice, Spero-1, Fish S2 Pro, VoxCPM2 и CosyVoice 3")
 	}
@@ -177,6 +186,14 @@ func Run(ctx context.Context, args []string) error {
 	o, err := parseArgs(args)
 	if err != nil {
 		return err
+	}
+	if o.piperVoice != "" {
+		if engineFrom(ctx) != piperTTS {
+			return errors.New("параметр --piper-voice требует --tts piper")
+		}
+		if !models.ValidPiperVoice(o.piperVoice) {
+			return fmt.Errorf("неизвестный голос Piper %q", o.piperVoice)
+		}
 	}
 	activity.Log(ctx, "Озвучка WAV", "оригинал", o.reference, "результат", o.output, "устройство", models.DeviceFrom(ctx))
 	return withRAM(ctx, func(ctx context.Context) error {

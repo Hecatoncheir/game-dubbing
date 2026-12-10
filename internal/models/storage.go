@@ -85,6 +85,8 @@ func engineParts(id string) ([]storedPart, error) {
 		for _, b := range []bundle{converterBundle, watermarkBundle} {
 			add(base, b.files[0].path)
 		}
+	case MMSRussian, Piper:
+		add(filepath.Join(base, id), "env-v1-cpu", "weights", "voices")
 	default:
 		return nil, fmt.Errorf("неизвестный движок %q", id)
 	}

@@ -191,6 +191,7 @@ func (p *profile) inspectLine(l lineSpec, old lineState) lineState {
 		return lineState{State: "blocked", Problem: err.Error(), GeneratedText: old.GeneratedText, TranslationSource: old.TranslationSource, AdaptSource: old.AdaptSource}
 	}
 	s := translationState(text, p.references.Russian(l.ID, english), old)
+	s.PresetEngine = old.PresetEngine
 	original, err := fileDigest(p.file(p.Paths.Original, l.ID+".wav"))
 	if err != nil {
 		s.State = "blocked"
@@ -268,10 +269,21 @@ func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, origin
 	} else if s.Translated {
 		s.State = "pending_adaptation"
 	}
-	if s.Adapted && p.voices[l.Character].vector != nil {
-		s.Input = p.renderInput(l, english, prepared, original, s.Official)
+	if s.Adapted && (p.engine.presetVoice() || s.PresetEngine != "" || p.voices[l.Character].vector != nil) {
+		s.Input = p.lineInput(l, english, prepared, original, s.Official, s.PresetEngine)
 	}
 	return s, prepared
+}
+
+func (p *profile) lineInput(l lineSpec, english, prepared, original string, official bool, preset string) string {
+	if preset == "" {
+		return p.renderInput(l, english, prepared, original, official)
+	}
+	voice := ""
+	if preset == models.Piper {
+		voice = p.piperVoice(l.Character)
+	}
+	return signature("готовый голос v1", preset, voice, l, english, prepared, p.spokenText(prepared), original, official)
 }
 
 // Ключ исходников остаётся совместимым с готовыми дублями из предыдущих версий.
@@ -342,9 +354,14 @@ func (p *profile) renderPreparedLine(ctx context.Context, l lineSpec, old lineSt
 	if err != nil {
 		return lineState{}, err
 	}
+	engine := engineFrom(ctx)
+	preset := presetEngineID(engine.id())
+	if s.PresetEngine != preset || timing.revised != "" {
+		s.PresetEngine = preset
+		s = p.inspectLine(l, s)
+	}
 	if timing.revised != "" {
 		text = timing.revised
-		s = p.inspectLine(l, s)
 		s.AccentText = accentSignature(text)
 	}
 	s.Audio, err = fileDigest(output)
@@ -456,6 +473,9 @@ func processProfile(ctx context.Context, root, stage, steam string) error {
 }
 
 func processProfileInFolder(ctx context.Context, root, stage, steam, folder string) (result error) {
+	if stage == "lora" && engineFrom(ctx).presetVoice() {
+		return fmt.Errorf("%s использует готовые голоса и не поддерживает этап lora", engineFrom(ctx))
+	}
 	if stage == "lora" && engineFrom(ctx) == sileroTTS {
 		return errors.New("Silero использует отпечатки OpenVoice V2. Выберите этап characters или движок с поддержкой LoRA")
 	}
@@ -538,7 +558,7 @@ func (p *profile) processStages(ctx context.Context, stage, steam string) error 
 	if err := nextUnit(ctx); err != nil {
 		return err
 	}
-	if stage == "build" && p.focus == nil {
+	if stage == "build" && p.focus == nil && !p.engine.presetVoice() {
 		if err := p.checkVoiceReferences(ctx); err != nil {
 			return err
 		}
@@ -609,7 +629,7 @@ func (p *profile) processModels(ctx context.Context, stage string) error {
 	var err error
 	if p.focus != nil {
 		err = p.prepareFolderVoices(ctx, speakers)
-	} else {
+	} else if stage == "characters" || !p.engine.presetVoice() {
 		err = p.prepareVoices(ctx)
 	}
 	if err != nil || stage == "characters" {

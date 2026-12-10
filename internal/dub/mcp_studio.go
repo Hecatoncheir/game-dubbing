@@ -120,7 +120,7 @@ func (a dubbingMCP) engines(ctx context.Context, in studioEngineArg) (object, er
 			}
 			weights += list.weights
 		}
-		row := object{"id": engine.id(), "name": engine.String(), "ready": ready, "files": files, "lora": weights}
+		row := object{"id": engine.id(), "name": engine.String(), "ready": ready, "files": files, "lora": weights, "lora_supported": engine.supportsLoRA()}
 		if diskErr != nil {
 			row["error"] = diskErr.Error()
 		}

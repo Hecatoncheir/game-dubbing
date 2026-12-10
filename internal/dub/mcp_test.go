@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"game-dubbing/internal/models"
 )
 
 func TestMCPFolderSelection(t *testing.T) {
@@ -26,6 +28,51 @@ func TestMCPFolderSelection(t *testing.T) {
 		if _, err := tree.selection(invalid); err == nil {
 			t.Fatalf("принята очередь %v", invalid)
 		}
+	}
+}
+
+func TestMCPAcceptsPresetVoiceWithoutFingerprint(t *testing.T) {
+	ctx := context.Background()
+	p, item, _ := reviewFixture(t)
+	l := item.line
+	if err := os.Remove(p.file(p.Paths.Characters, "hero.json")); err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := p.takeBasis(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wav := testPCM(7, 8, 9)
+	take := reviewTake{ID: l.ID, Text: "Проверка.", Spoken: "Проверка.", Audio: textDigest(wav), Speed: 1, Engine: models.Piper, Basis: &b}
+	if err := atomicWrite(p.reviewPath(l.ID, "mcp/"+take.Audio+".wav"), wav); err != nil {
+		t.Fatal(err)
+	}
+	key := signature(take)
+	if err := writeTake(p.reviewPath(l.ID, "mcp/"+key+".json"), take); err != nil {
+		t.Fatal(err)
+	}
+
+	game := filepath.Base(p.root)
+	api := dubbingMCP{filepath.Dir(p.root)}
+	if _, err := api.selectTake(ctx, choiceArg{Game: game, ID: l.ID, Take: key, Revision: signature(b)}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = api.profile(game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.inspect(withEngine(ctx, omniVoice)); err != nil {
+		t.Fatal(err)
+	}
+	state := p.Progress.Lines[l.ID]
+	if state.State != "ready" || state.PresetEngine != models.Piper {
+		t.Fatalf("принятая проба должна быть готова при любом выбранном движке: %+v", state)
+	}
+	character := p.Characters[l.Character]
+	character.PiperVoice = "irina"
+	p.Characters[l.Character] = character
+	if changed := p.inspectLine(l, state); changed.State == "ready" {
+		t.Fatal("смена голоса Piper должна требовать новую озвучку")
 	}
 }
 
@@ -64,7 +111,7 @@ func TestMCPCompareAndSelectEarlierTake(t *testing.T) {
 	if err != nil || queue["total"] != 1 {
 		t.Fatal(queue, err)
 	}
-	choice := choiceArg{game, id, first, signature(b)}
+	choice := choiceArg{Game: game, ID: id, Take: first, Revision: signature(b)}
 	prepared := p.file(p.Paths.DubText, id+".txt")
 	if err := atomicWrite(prepared, []byte("Новая правка")); err != nil {
 		t.Fatal(err)

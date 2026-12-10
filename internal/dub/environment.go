@@ -34,7 +34,7 @@ const (
 )
 
 func needed(p *profile, stage string) needs {
-	if stage == "lora" && p.engine == sileroTTS {
+	if stage == "lora" && !p.engine.supportsLoRA() {
 		return 0
 	}
 	if stage == "subtitles" {
@@ -72,10 +72,12 @@ func needed(p *profile, stage string) needs {
 		}
 	}
 	if stage != "pack" {
-		for _, s := range p.Progress.Characters {
-			if s == "pending" {
-				n |= voices
-				break
+		if !p.engine.presetVoice() || stage == "characters" {
+			for _, s := range p.Progress.Characters {
+				if s == "pending" {
+					n |= voices
+					break
+				}
 			}
 		}
 		if stage == "characters" {
@@ -298,6 +300,14 @@ func environmentStatus(ctx context.Context) (environment, error) {
 }
 
 func ttsRequirements(ctx context.Context) environment {
+	engine := engineFrom(ctx)
+	if engine.presetVoice() {
+		runtime, weights := models.PresetStatus(ctx, engine.id())
+		return environment{
+			{engine.String() + " · синтез CPU", speech, runtime && weights, engine.id()},
+			{"uv · установка библиотек " + engine.String(), speech, runtime || onPath("uv"), "uv"},
+		}
+	}
 	if engineFrom(ctx) == sileroTTS {
 		runtime, weights := models.SileroStatus(ctx)
 		return environment{
@@ -313,7 +323,6 @@ func ttsRequirements(ctx context.Context) environment {
 			{"uv · установка средств обучения", training, trainer || onPath("uv"), "uv"},
 		}
 	}
-	engine := engineFrom(ctx)
 	status := models.CosyStatus
 	id, label := "cosy", engine.String()
 	if engine == omniVoice {
@@ -401,6 +410,7 @@ func terminalCommand(args ...string) installStep {
 
 func installPlan(missing environment) ([]installStep, error) {
 	var pkgs []string
+	presets := map[string]bool{}
 	var omniSynth, omniTrainer, speroSynth, speroTrainer bool
 	var dns, vox, voxTrainer, fish, fishTrainer bool
 	var encoder, accent, whisper, server, giga, repak, qwen, trainer, cosy, cosyTrainer, silero, openvoice bool
@@ -412,6 +422,8 @@ func installPlan(missing environment) ([]installStep, error) {
 			return nil, fmt.Errorf("комплект моделей для синтеза требует Linux x86-64")
 		case "silero":
 			silero = true
+		case models.MMSRussian, models.Piper:
+			presets[c.fix] = true
 		case "openvoice":
 			openvoice = true
 		case "omnivoice":
@@ -468,6 +480,14 @@ func installPlan(missing environment) ([]installStep, error) {
 	}
 	if silero {
 		steps = append(steps, installStep{"Подготовить Silero TTS v5 для озвучки", func(ctx context.Context) error { _, err := models.PrepareSilero(ctx); return err }})
+	}
+	for _, engine := range []ttsEngine{mmsRussian, piperTTS} {
+		if presets[engine.id()] {
+			steps = append(steps, installStep{"Подготовить " + engine.String() + " для озвучки", func(ctx context.Context) error {
+				_, err := models.PreparePreset(ctx, engine.id(), "")
+				return err
+			}})
+		}
 	}
 	if openvoice {
 		steps = append(steps, installStep{"Скачать OpenVoice V2 для переноса тембра и ONNX Runtime", func(ctx context.Context) error { _, err := models.OpenVoice(ctx); return err }})

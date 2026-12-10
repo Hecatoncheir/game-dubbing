@@ -124,6 +124,13 @@ type reviewTake struct {
 	Text, Spoken, Audio                           string
 	Speed                                         float64
 	UseOriginal                                   bool `json:",omitempty"`
+	Linked                                        bool `json:",omitempty"`
+}
+
+type reviewIntent struct {
+	reviewTake
+	Related  []reviewTake `json:",omitempty"`
+	TextEdit *dubTextEdit `json:",omitempty"`
 }
 
 func (p *profile) reviewPath(id, name string) string {
@@ -206,7 +213,7 @@ func prepareReview(ctx context.Context, root string, item reviewItem, text strin
 	}
 	defer os.RemoveAll(tmp)
 	wav := filepath.Join(tmp, "take.wav")
-	t := reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, BaseText: before, Text: text}
+	t := reviewTake{ID: id, BaseInput: s.Input, BaseAudio: s.Audio, BaseWords: s.Words, BaseText: before, Text: text, Engine: presetEngineID(engineFrom(ctx).id())}
 	err = withRAM(ctx, func(ctx context.Context) error {
 		var r recorder
 		if err := r.ensureAccents(ctx); err != nil {
@@ -304,6 +311,10 @@ func acceptReview(root string, item reviewItem, choice string) error {
 }
 
 func (p *profile) commitReview(t reviewTake) error {
+	return p.commitReviewSet(t, nil)
+}
+
+func (p *profile) checkTakeText(t reviewTake) error {
 	if !t.UseOriginal {
 		subtitle, err := optionalText(p.file(p.Paths.TranslateText, t.ID+".txt"))
 		if err != nil {
@@ -313,7 +324,15 @@ func (p *profile) commitReview(t reviewTake) error {
 			return fmt.Errorf("%w: %s", errUnusableTake, echoProblem)
 		}
 	}
-	if err := writeTake(p.file(reviewDir, "accepting.json"), t); err != nil {
+	return nil
+}
+
+func (p *profile) commitReviewSet(t reviewTake, related []reviewTake) error {
+	if err := p.checkTakeText(t); err != nil {
+		return err
+	}
+	intent := reviewIntent{reviewTake: t, Related: related}
+	if err := saveJSON(p.file(reviewDir, "accepting.json"), intent); err != nil {
 		return err
 	}
 	return p.resumeReview()
@@ -330,31 +349,41 @@ func (p *profile) resumeReview() error {
 	if err != nil {
 		return err
 	}
-	var t reviewTake
-	if err = json.Unmarshal(raw, &t); err != nil {
+	var pending reviewIntent
+	if err = json.Unmarshal(raw, &pending); err != nil {
 		return err
-	}
-	if !validTake(t) {
-		return errors.New("повреждены данные принятого дубля")
 	}
 	if p.references == nil {
 		if err = p.loadSubtitles(); err != nil {
 			return err
 		}
 	}
-	for _, l := range p.Lines {
-		if l.ID == t.ID {
-			if err = p.applyTake(l, t); err != nil {
-				return err
-			}
-			if err = os.Remove(intent); err != nil {
-				return err
-			}
-			os.RemoveAll(p.reviewPath(t.ID, ""))
-			return nil
+	if pending.TextEdit != nil {
+		if err := p.applyDubText(*pending.TextEdit); err != nil {
+			return err
+		}
+		return os.Remove(intent)
+	}
+	takes := append([]reviewTake{pending.reviewTake}, pending.Related...)
+	for _, t := range takes {
+		if !validTake(t) {
+			return errors.New("повреждены данные принятого дубля")
+		}
+		l, err := p.findLine(t.ID)
+		if err != nil {
+			return err
+		}
+		if err := p.applyTake(l, t); err != nil {
+			return err
 		}
 	}
-	return fmt.Errorf("принятая реплика %s отсутствует в профиле", t.ID)
+	if err := os.Remove(intent); err != nil {
+		return err
+	}
+	for _, t := range takes {
+		_ = os.RemoveAll(p.reviewPath(t.ID, ""))
+	}
+	return nil
 }
 
 func (p *profile) applyTake(l lineSpec, t reviewTake) error {
@@ -385,6 +414,7 @@ func (p *profile) applyTake(l lineSpec, t reviewTake) error {
 			return err
 		}
 		old.UseOriginal, old.Words, old.PhoneticSpelling = true, "", false
+		old.PresetEngine = ""
 		old.MaxSpeed, old.Delivery = 1, ordinarySpeech
 		return p.saveReviewed(t, old)
 	}
@@ -424,7 +454,8 @@ func (p *profile) applyCandidate(l lineSpec, t reviewTake, old lineState, wav st
 		return err
 	}
 	official := p.references.Russian(l.ID, source) != ""
-	if p.voices[l.Character].vector == nil || p.adaptationKey(l, subtitle, original) != old.AdaptSource || p.renderInput(l, source, t.BaseText, original, official) != t.BaseInput {
+	if old.PresetEngine == "" && p.voices[l.Character].vector == nil || p.adaptationKey(l, subtitle, original) != old.AdaptSource ||
+		p.lineInput(l, source, t.BaseText, original, official, old.PresetEngine) != t.BaseInput {
 		return errors.New("исходный звук, субтитр или голос изменился до сохранения правки")
 	}
 	if err := copyReviewWAV(p.reviewPath(l.ID, t.Audio+".wav"), wav, t.Audio); err != nil {
@@ -433,7 +464,8 @@ func (p *profile) applyCandidate(l lineSpec, t reviewTake, old lineState, wav st
 	if err = atomicWrite(prepared, []byte(t.Text+"\n")); err != nil {
 		return err
 	}
-	old.Input = p.renderInput(l, source, t.Text, original, official)
+	old.PresetEngine = presetEngineID(t.Engine)
+	old.Input = p.lineInput(l, source, t.Text, original, official, old.PresetEngine)
 	old.Words, old.PhoneticSpelling = textDigest([]byte(t.Spoken+"\n")), t.Text != t.Spoken
 	old.MaxSpeed, old.Delivery = t.Speed, t.Delivery
 	return p.saveReviewed(t, old)

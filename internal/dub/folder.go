@@ -304,6 +304,9 @@ func (p *profile) renderFolderLines(ctx context.Context, lines []lineSpec, compl
 }
 
 func (p *profile) prepareFolderVoices(ctx context.Context, names []string) error {
+	if engineFrom(ctx).presetVoice() {
+		return ctx.Err()
+	}
 	var r recorder
 	defer r.close()
 	for i, name := range names {
@@ -393,7 +396,11 @@ func (p *profile) prepareFolderTake(ctx context.Context, l lineSpec, tone *recor
 
 // Вложенная ссылка в translate могла бы перенаправить запись в соседнюю директорию.
 func (p *profile) checkOutputFolder(id string) error {
-	dir := p.file(p.Paths.Translate, "")
+	return p.checkLineDirectory(p.Paths.Translate, id)
+}
+
+func (p *profile) checkLineDirectory(base, id string) error {
+	dir := p.file(base, "")
 	for _, part := range strings.Split(path.Dir(id), "/") {
 		dir = filepath.Join(dir, part)
 		info, err := os.Lstat(dir)

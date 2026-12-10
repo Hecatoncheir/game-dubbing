@@ -101,6 +101,11 @@ func originalTakeFormat(ctx context.Context, path string) (wavInfo, error) {
 	return probe(ctx, path)
 }
 
+func sameDubFormat(dub, original wavInfo) bool {
+	return dub.Rate == original.Rate && dub.Frames == original.Frames &&
+		(dub.Channels == 1 || dub.Channels == original.Channels)
+}
+
 func (takes folderTakes) newest(ctx context.Context, p *profile, l lineSpec, text string) (*matchingTake, error) {
 	key := phraseForTake(l, text)
 	group := takes[key]
@@ -130,8 +135,7 @@ func (group takeGroup) choose(ctx context.Context, id string, original wavInfo, 
 		if take == nil {
 			continue
 		}
-		format := take.format
-		if format.Rate != original.Rate || format.Frames != original.Frames || format.Channels != 1 && format.Channels != original.Channels {
+		if !sameDubFormat(take.format, original) {
 			continue
 		}
 		hasOther = hasOther || take.id != id
@@ -146,6 +150,7 @@ func (group takeGroup) choose(ctx context.Context, id string, original wavInfo, 
 }
 
 func (p *profile) useFolderTake(ctx context.Context, l lineSpec, old lineState, text string, take *matchingTake) (lineState, error) {
+	old.PresetEngine = take.state.PresetEngine
 	s := p.inspectLine(l, old)
 	if s.Input == "" || !s.Adapted || s.State == "blocked" {
 		return old, errors.New("не удалось подтвердить исходные файлы для копирования дубля")

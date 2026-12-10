@@ -22,23 +22,37 @@ const (
 	fishS2
 	spero
 	omniVoice
+	mmsRussian
+	piperTTS
 	engineCount
 )
 
-var engineChoices = [...]ttsEngine{fishS2, omniVoice, spero, voxCPM, cosyVoice, qwenTTS, sileroTTS}
+var engineChoices = [...]ttsEngine{fishS2, omniVoice, spero, voxCPM, cosyVoice, qwenTTS, sileroTTS, mmsRussian, piperTTS}
 
 var engineNames = [engineCount]struct{ id, label string }{
-	cosyVoice: {"cosyvoice3", "CosyVoice 3"},
-	qwenTTS:   {"qwen3-tts", "Qwen3-TTS"},
-	sileroTTS: {"silero", "Silero TTS + OpenVoice V2"},
-	voxCPM:    {"voxcpm2", "VoxCPM2"},
-	fishS2:    {"fish-s2-pro", "Fish Audio S2 Pro"},
-	spero:     {"spero-1", "Spero-1"},
-	omniVoice: {"omnivoice", "OmniVoice"},
+	cosyVoice:  {"cosyvoice3", "CosyVoice 3"},
+	qwenTTS:    {"qwen3-tts", "Qwen3-TTS"},
+	sileroTTS:  {"silero", "Silero TTS + OpenVoice V2"},
+	voxCPM:     {"voxcpm2", "VoxCPM2"},
+	fishS2:     {"fish-s2-pro", "Fish Audio S2 Pro"},
+	spero:      {"spero-1", "Spero-1"},
+	omniVoice:  {"omnivoice", "OmniVoice"},
+	mmsRussian: {models.MMSRussian, "MMS-TTS · русский"},
+	piperTTS:   {models.Piper, "Piper · русские голоса"},
 }
 
 func (e ttsEngine) id() string     { return engineNames[e].id }
 func (e ttsEngine) String() string { return engineNames[e].label }
+
+func presetEngineID(id string) string {
+	if id == models.MMSRussian || id == models.Piper {
+		return id
+	}
+	return ""
+}
+
+func (e ttsEngine) presetVoice() bool  { return e == mmsRussian || e == piperTTS }
+func (e ttsEngine) supportsLoRA() bool { return e != sileroTTS && !e.presetVoice() }
 
 func (e ttsEngine) curatedLoRA() bool {
 	return e == cosyVoice || e == voxCPM || e == fishS2 || e == spero || e == omniVoice
@@ -61,6 +75,9 @@ func (e ttsEngine) prepare(ctx context.Context) (*models.CosyRuntime, error) {
 }
 
 func (e ttsEngine) defaultDevice() models.Device {
+	if e.presetVoice() {
+		return models.CPU
+	}
 	if e.curatedLoRA() {
 		return models.CosyAuto
 	}
@@ -106,7 +123,7 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 		return qwenPrompt(text)
 	case sileroTTS:
 		return sileroPrompt(text)
-	case voxCPM, fishS2, spero, omniVoice:
+	case voxCPM, fishS2, spero, omniVoice, mmsRussian, piperTTS:
 		return cosyPrompt(text)
 	default:
 		return cosyBreathing(cosyPrompt(text), subtitle)
@@ -125,7 +142,7 @@ func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir
 	if engineFrom(ctx).curatedLoRA() {
 		o.subtitle = subtitle
 	}
-	if _, ok := p.adapters[l.Character]; !ok && engineFrom(ctx) != sileroTTS {
+	if _, ok := p.adapters[l.Character]; !ok && engineFrom(ctx).supportsLoRA() {
 		return "", fmt.Errorf("не проверен адаптер %s для %s", l.Character, engineFrom(ctx))
 	}
 	return p.synthesize(ctx, l, reference, p.takeAdapter(l.Character), o, dir)
@@ -150,6 +167,8 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 		return p.synthesizeSilero(ctx, character, reference, o, dir)
 	case qwenTTS:
 		return p.synthesizeQwen(ctx, character, o, dir, reference, adapter, mode)
+	case mmsRussian, piperTTS:
+		return p.synthesizePreset(ctx, character, o, dir)
 	}
 	engine := engineFrom(ctx)
 	prompt := engine.prompt(o.text, o.subtitle)
@@ -213,6 +232,43 @@ func (p *profile) synthesize(ctx context.Context, l lineSpec, reference, adapter
 		return "", fmt.Errorf("%w: %w", errUnusableTake, err)
 	}
 	return out, err
+}
+
+func (p *profile) synthesizePreset(ctx context.Context, character string, o options, dir string) (string, error) {
+	engine := engineFrom(ctx)
+	voice := ""
+	if engine == piperTTS {
+		voice = o.piperVoice
+		if voice == "" {
+			voice = p.piperVoice(character)
+		}
+	}
+	prompt := engine.prompt(o.text, o.subtitle)
+	if o.enginePrompt != nil {
+		*o.enginePrompt = prompt
+	}
+	activity.Action(ctx, engine.String()+" · синтез на CPU")
+	label := character
+	if voice != "" {
+		label += " · " + voice
+	}
+	activity.Printf(ctx, "%s · %s · текст для синтеза: «%s»\n", engine, label, prompt)
+	r, err := models.PreparePreset(ctx, engine.id(), voice)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, "synth.wav")
+	if err := r.Synthesize(ctx, voice, prompt, out); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+func (p *profile) piperVoice(character string) string {
+	if voice := p.Characters[character].PiperVoice; voice != "" {
+		return voice
+	}
+	return models.DefaultPiperVoice
 }
 
 func (p *profile) closeCosy() {

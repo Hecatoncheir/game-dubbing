@@ -95,7 +95,7 @@ func (m *dashboard) selectEngine(engine ttsEngine) {
 		m.device = m.engine.defaultDevice()
 	}
 	if current != "" {
-		if current == "lora" && m.engine == sileroTTS {
+		if (current == "lora" || current == improveStage) && !m.engine.supportsLoRA() {
 			current = "characters"
 		}
 		m.stage = max(0, slices.IndexFunc(m.availableStages(), func(s gameStage) bool { return s.id == current }))
@@ -154,7 +154,7 @@ func (m *dashboard) availableStages() []gameStage {
 			items = nil
 		}
 	}
-	if m.engine == sileroTTS {
+	if !m.engine.supportsLoRA() {
 		items = slices.DeleteFunc(slices.Clone(items), func(s gameStage) bool { return s.id == "lora" })
 	}
 	if m.engine.curatedLoRA() && len(g.profile.Lines) > 0 {
@@ -920,7 +920,8 @@ const cliHelp = `Озвучка игр
 Если подходящих записей мало, OmniVoice озвучивает по образцу. Синтез идёт на GPU с переходом на CPU при нехватке видеопамяти.
 Для Qwen3-TTS и Silero по умолчанию выбран гибридный режим с синтезом на CPU.
 Перед командой можно указать --device cosy-auto, --device hybrid, --device cpu или --device gpu.
-Перед командой можно указать --tts omnivoice, --tts fish-s2-pro, --tts spero-1, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts или --tts silero (Silero TTS + OpenVoice V2).
+Перед командой можно указать --tts omnivoice, --tts fish-s2-pro, --tts spero-1, --tts voxcpm2, --tts cosyvoice3, --tts qwen3-tts, --tts silero, --tts mms-tts-rus или --tts piper.
+MMS-TTS и Piper озвучивают на CPU готовыми голосами. Для отдельного WAV у Piper есть параметр --piper-voice.
 В меню T открывает список движков. Enter подтверждает выбор, Esc возвращает назад. D переключает устройство. Клавиша ? открывает справку по управлению.
 
 Для отдельного WAV --no-intonation оставляет только подгонку времени, --whisper включает шёпот,

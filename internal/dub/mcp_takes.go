@@ -206,7 +206,7 @@ func (a dubbingMCP) selectTake(ctx context.Context, in choiceArg) (object, error
 	if err != nil {
 		return nil, err
 	}
-	b, _, err := p.takeBasis(l)
+	b, old, err := p.takeBasis(l)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +216,7 @@ func (a dubbingMCP) selectTake(ctx context.Context, in choiceArg) (object, error
 	if p.Progress.Lines == nil {
 		p.Progress.Lines = map[string]lineState{}
 	}
+	updated := []string{l.ID}
 	switch in.Take {
 	case "current":
 		s := p.inspectLine(l, p.Progress.Lines[l.ID])
@@ -246,12 +247,28 @@ func (a dubbingMCP) selectTake(ctx context.Context, in choiceArg) (object, error
 		if e != nil || hash != t.Audio {
 			return nil, errors.New("не удалось подтвердить WAV пробы")
 		}
-		err = p.commitReview(t)
+		if err := p.checkTakeText(t); err != nil {
+			return nil, err
+		}
+		var related []reviewTake
+		if in.Propagate {
+			related, err = p.stageLinkedTakes(ctx, l, old, t)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		err = p.commitReviewSet(t, related)
+		for _, other := range related {
+			updated = append(updated, other.ID)
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return object{"id": l.ID, "accepted": in.Take, "wav": p.file(p.Paths.Translate, l.ID+".wav")}, nil
+	return object{"id": l.ID, "accepted": in.Take, "wav": p.file(p.Paths.Translate, l.ID+".wav"), "updated_ids": updated}, nil
 }
 
 // Намерение уже сохранено в accepting.json. При перезапуске каждый выходной
@@ -267,6 +284,11 @@ func (p *profile) applyNamedTake(l lineSpec, t reviewTake) error {
 	if err = p.checkOutputFolder(l.ID); err != nil {
 		return err
 	}
+	if !t.UseOriginal {
+		if err := p.checkLineDirectory(p.Paths.DubText, l.ID); err != nil {
+			return err
+		}
+	}
 	if err = p.migrateSpoken(l.ID); err != nil {
 		return err
 	}
@@ -275,7 +297,7 @@ func (p *profile) applyNamedTake(l lineSpec, t reviewTake) error {
 	if err != nil {
 		return err
 	}
-	src := p.reviewPath(l.ID, filepath.Join("mcp", t.Audio+".wav"))
+	src := p.stagedTake(t)
 	if t.UseOriginal {
 		src = original
 	}
@@ -290,6 +312,7 @@ func (p *profile) applyNamedTake(l lineSpec, t reviewTake) error {
 	s := p.Progress.Lines[l.ID]
 	s.Audio = t.Audio
 	s.UseOriginal = t.UseOriginal
+	s.PresetEngine = presetEngineID(t.Engine)
 	s.PendingAccentInput = ""
 	if t.UseOriginal {
 		s.Words = ""
@@ -304,7 +327,7 @@ func (p *profile) applyNamedTake(l lineSpec, t reviewTake) error {
 		}
 		s.AdaptSource = p.adaptationKey(l, texts.Translation, origHash)
 		s.AccentText = accentSignature(t.Text)
-		s.Input = p.renderInput(l, texts.Source, t.Text, origHash, texts.Official != "")
+		s.Input = p.lineInput(l, texts.Source, t.Text, origHash, texts.Official != "", s.PresetEngine)
 		s.Words = textDigest([]byte(t.Spoken + "\n"))
 		s.PhoneticSpelling = t.Text != t.Spoken
 		s.MaxSpeed = t.Speed

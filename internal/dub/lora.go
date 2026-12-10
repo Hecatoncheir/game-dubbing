@@ -42,7 +42,7 @@ type adapterState struct {
 }
 
 func (p *profile) needsAdapters(stage string) bool {
-	return p.engine != sileroTTS && (stage == "lora" || stage == "build" && p.engine.curatedLoRA() || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
+	return p.engine.supportsLoRA() && (stage == "lora" || stage == "build" && p.engine.curatedLoRA() || (stage == "render" || stage == "build") && p.Progress.Pending > 0)
 }
 
 func (p *profile) verifiedClip(c voiceClip) bool {
@@ -186,7 +186,7 @@ func (p *profile) collectCorpora(ctx context.Context, mode corpusMode, names ...
 		p.engine = next
 	}
 	p.cosySources = nil
-	if p.engine == sileroTTS {
+	if !p.engine.supportsLoRA() {
 		p.corpora, p.adapters = nil, nil
 		return ctx.Err()
 	}
@@ -567,6 +567,9 @@ func (p *profile) prepareAdapter(ctx context.Context, name string, c voiceCorpus
 func (p *profile) prepareTakeAdapters(ctx context.Context, names ...string) error {
 	if err := p.indexCorpora(ctx, names...); err != nil {
 		return err
+	}
+	if !p.engine.supportsLoRA() {
+		return nil
 	}
 	return p.prepareAdapters(ctx)
 }

@@ -35,6 +35,7 @@ func (d gamePaths) dirs() []string {
 type character struct {
 	Reference, Fingerprint string
 	Speaker                int
+	PiperVoice             string `yaml:"piper_voice,omitempty" json:",omitempty"`
 }
 type lineSpec struct {
 	ID        string `yaml:"id"`
@@ -54,6 +55,7 @@ type packageSpec struct {
 	Files   []packedFile
 }
 type lineState struct {
+	PresetEngine       string       `yaml:"preset_engine,omitempty" json:",omitempty"`
 	TimingReview       string       `yaml:"timing_review,omitempty" json:",omitempty"`
 	Delivery           deliveryMode `yaml:"delivery,omitempty" json:",omitempty"`
 	AccentText         string       `yaml:"accent_text_sha256,omitempty" json:",omitempty"`
@@ -209,6 +211,9 @@ func (p *profile) validate(stage string) error {
 	for name, c := range p.Characters {
 		if !localPath(name) || !localPath(c.Reference) || !localPath(c.Fingerprint) || voiceFiles[c.Fingerprint] || c.Speaker < 0 || c.Speaker > 4 {
 			return fmt.Errorf("неверное описание голоса %s", name)
+		}
+		if c.PiperVoice != "" && !models.ValidPiperVoice(c.PiperVoice) {
+			return fmt.Errorf("неизвестный голос Piper %q у персонажа %s", c.PiperVoice, name)
 		}
 		voiceFiles[c.Fingerprint] = true
 	}

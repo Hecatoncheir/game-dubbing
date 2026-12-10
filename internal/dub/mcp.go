@@ -46,10 +46,11 @@ type audioArg struct {
 	Take string `json:"take" jsonschema:"original, current или ID пробного дубля"`
 }
 type choiceArg struct {
-	Game     string `json:"game"`
-	ID       string `json:"id"`
-	Take     string `json:"take" jsonschema:"current, original или ID прослушанной пробы"`
-	Revision string `json:"revision" jsonschema:"Версия из get_line или завершённого compare_takes"`
+	Game      string `json:"game"`
+	ID        string `json:"id"`
+	Take      string `json:"take" jsonschema:"current, original или ID прослушанной пробы"`
+	Revision  string `json:"revision" jsonschema:"Версия из get_line или завершённого compare_takes"`
+	Propagate bool   `json:"propagate,omitempty" jsonschema:"Применить пробу к репликам того же персонажа с прежним текстом"`
 }
 type jobArg struct {
 	Game string `json:"game"`
@@ -95,6 +96,7 @@ func (a dubbingMCP) server() *mcp.Server {
 	registerTool(s, "list_review", "Реплики из «Требуют прослушивания» по убыванию ускорения, с причинами.", true, a.review)
 	registerTool(s, "compare_takes", "Записать в фоне пробные дубли одной реплики. Возвращает job для get_job. Готовые WAV и TXT сохраняются до select_take.", false, a.compare)
 	registerTool(s, "select_take", "Принять прослушанную пробу, оставить current или скопировать original.", false, a.selectTake)
+	registerTool(s, "save_dub_text", "Сохранить текст дубля и обновить реплики того же персонажа с прежним текстом.", false, a.saveDubText)
 	registerTool(s, "list_dub_folders", "Показать вложенные директории подготовленных текстов и количество реплик для выбора перед переозвучкой.", true, a.listDubFolders)
 	registerTool(s, "estimate_redub_folders", "Прогноз переозвучки выбранных директорий без запуска. Возвращает число WAV для копирования (copy), сохранения на месте (keep) и нового синтеза (synthesize).", true, a.estimateRedub)
 	registerTool(s, "start_job", "Запустить фоновый этап или обработку директорий. Для render_folders и redub_folder можно заранее вызвать estimate_redub_folders с теми же директориями и режимом.", false, a.start)

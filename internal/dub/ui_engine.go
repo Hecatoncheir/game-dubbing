@@ -104,7 +104,7 @@ type adapterListing struct {
 
 func profileAdapters(p *profile, engine ttsEngine, remove bool) (adapterListing, error) {
 	var list adapterListing
-	if engine == sileroTTS {
+	if !engine.supportsLoRA() {
 		return list, nil
 	}
 	root, err := os.OpenRoot(p.root)
@@ -250,7 +250,7 @@ func (m *dashboard) engineRemoveKey(key string) tea.Cmd {
 	case "1":
 		m.removeFiles = !m.removeFiles
 	case "2":
-		if engineChoices[m.engineIndex] != sileroTTS {
+		if engineChoices[m.engineIndex].supportsLoRA() {
 			m.removeAdapters = !m.removeAdapters
 		}
 	case "enter":
@@ -271,7 +271,7 @@ func (m *dashboard) engineRemoveLines() []string {
 	lines := []string{paint(accent, "Удаление · "+engineChoices[m.engineIndex].String()),
 		"Клавишами 1 и 2 отметьте файлы для удаления.", "",
 		"1  " + box(m.removeFiles) + "  Модель и её окружения CPU/GPU"}
-	if engineChoices[m.engineIndex] != sileroTTS {
+	if engineChoices[m.engineIndex].supportsLoRA() {
 		lines = append(lines, "2  "+box(m.removeAdapters)+"  LoRA и сведения об обучении во всех профилях Games")
 	}
 	lines = append(lines, "", "Общие компоненты, отпечатки голосов и готовые WAV сохранятся. Для восстановления удалённых LoRA потребуется обучение.")

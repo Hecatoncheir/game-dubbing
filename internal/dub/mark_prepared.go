@@ -91,7 +91,7 @@ func (p *profile) storeAccents(l lineSpec, path, previous, marked string) (lineS
 			}
 			// Сначала фиксируем новое ожидаемое состояние. При остановке между двумя
 			// атомарными записями inspectLine сможет подтвердить текст и прежний WAV.
-			old.PendingAccentInput = p.renderInput(l, english, marked, original, old.Official)
+			old.PendingAccentInput = p.lineInput(l, english, marked, original, old.Official, old.PresetEngine)
 			p.Progress.Lines[l.ID] = old
 			if err = p.save(); err != nil {
 				return old, err
