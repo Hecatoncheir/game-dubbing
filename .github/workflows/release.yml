@@ -44,9 +44,15 @@ jobs:
         run: |
           mkdir -p dist
           zig="$RUNNER_TEMP/zig-tool/ziglang/zig"
-          go build -mod=readonly -trimpath -ldflags="-s -w" -o dist/game-dubbing .
-          GOOS=darwin GOARCH=arm64 CC="$zig cc -target aarch64-macos" go build -mod=readonly -trimpath -ldflags="-s -w -linkmode=internal" -o dist/game-dubbing-macos-arm64 .
-          GOOS=windows GOARCH=amd64 CC="$zig cc -target x86_64-windows-gnu" go build -mod=readonly -trimpath -ldflags="-s -w" -o dist/game-dubbing-windows-x86_64.exe .
+          version=dev
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          ldflags="-s -w -X main.version=$version"
+          go build -mod=readonly -trimpath -ldflags="$ldflags" -o dist/game-dubbing .
+          GOOS=darwin GOARCH=arm64 CC="$zig cc -target aarch64-macos" go build -mod=readonly -trimpath -ldflags="$ldflags -linkmode=internal" -o dist/game-dubbing-macos-arm64 .
+          GOOS=windows GOARCH=amd64 CC="$zig cc -target x86_64-windows-gnu" go build -mod=readonly -trimpath -ldflags="$ldflags" -o dist/game-dubbing-windows-x86_64.exe .
+          [[ "$(./dist/game-dubbing --version)" == "game-dubbing $version" ]]
       - name: Проверить форматы бинарников и запуск на Linux
         run: |
           file dist/game-dubbing | grep 'ELF 64-bit.*x86-64'
@@ -85,13 +91,13 @@ jobs:
           if existing=$(gh release view "$TAG" --json isDraft --jq '.isDraft'); then
             if [[ "$existing" == true ]]; then
               gh release upload "$TAG" dist/* --clobber
-              gh release edit "$TAG" --draft=false
+              gh release edit "$TAG" --draft=false --latest
             else
               # Повторный запуск уже опубликованного релиза проверяет его файлы.
               gh release download "$TAG" --dir published
               for asset in dist/*; do cmp "$asset" "published/${asset##*/}"; done
             fi
           else
-            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "$TAG" \
-              --notes 'Linux x86-64 — game-dubbing, macOS Apple Silicon — game-dubbing-macos-arm64, Windows x86-64 — game-dubbing-windows-x86_64.exe. Встроенный установщик моделей синтеза рассчитан на Linux x86-64.'
+            gh release create "$TAG" dist/* --verify-tag --latest --generate-notes --title "$TAG" \
+              --notes 'Совместимый CLI автоматически подключается в Студии озвучки. Linux x86-64 — game-dubbing, macOS Apple Silicon — game-dubbing-macos-arm64, Windows x86-64 — game-dubbing-windows-x86_64.exe. Встроенный установщик моделей синтеза рассчитан на Linux x86-64.'
           fi

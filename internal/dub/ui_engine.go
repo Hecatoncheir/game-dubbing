@@ -199,44 +199,48 @@ func (m *dashboard) removeEngine() tea.Cmd {
 	m.page = enginePage
 	m.inventoryReady = false
 	return m.startLive("Удаление · "+engine.String(), "remove-engine", nil, func(ctx context.Context) error {
-		lease, err := models.EngineLease(engine.id(), true)
+		return removeEngineData(ctx, games, engine, files, adapters)
+	})
+}
+
+func removeEngineData(ctx context.Context, games []gameEntry, engine ttsEngine, files, adapters bool) error {
+	lease, err := models.EngineLease(engine.id(), true)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	for _, g := range games {
+		if g.profile == nil {
+			if adapters && g.err != nil {
+				return g.err
+			}
+			continue
+		}
+		lock, err := openProfileLock(g.root)
 		if err != nil {
+			return fmt.Errorf("%s: %w", g.name, err)
+		}
+		defer lock.Close()
+	}
+	if files {
+		if err := models.RemoveEngineFiles(ctx, engine.id()); err != nil {
 			return err
 		}
-		defer lease.Close()
+	}
+	if adapters {
 		for _, g := range games {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if g.profile == nil {
-				if adapters && g.err != nil {
-					return g.err
-				}
 				continue
 			}
-			lock, err := openProfileLock(g.root)
-			if err != nil {
-				return fmt.Errorf("%s: %w", g.name, err)
-			}
-			defer lock.Close()
-		}
-		if files {
-			if err := models.RemoveEngineFiles(ctx, engine.id()); err != nil {
+			if _, err := profileAdapters(g.profile, engine, true); err != nil {
 				return err
 			}
 		}
-		if adapters {
-			for _, g := range games {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if g.profile == nil {
-					continue
-				}
-				if _, err := profileAdapters(g.profile, engine, true); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (m *dashboard) engineRemoveKey(key string) tea.Cmd {

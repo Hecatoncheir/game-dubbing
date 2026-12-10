@@ -16,11 +16,20 @@ type redubArg struct {
 	ForceSynthesis bool     `json:"force_synthesis,omitempty" jsonschema:"Озвучить заново без копирования готовых дублей"`
 	Engine         string   `json:"engine,omitempty" jsonschema:"omnivoice, spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
 	Device         string   `json:"device,omitempty" jsonschema:"cosy-auto, hybrid, cpu или gpu"`
+	Missing        bool     `json:"missing,omitempty" jsonschema:"Оценить только реплики без готового WAV"`
 }
 
 type folderListArg struct {
-	Game   string `json:"game"`
-	Parent string `json:"parent,omitempty" jsonschema:"Относительная директория, по умолчанию корень подготовленных TXT"`
+	Game    string `json:"game"`
+	Parent  string `json:"parent,omitempty" jsonschema:"Относительная директория, по умолчанию корень подготовленных TXT"`
+	Missing bool   `json:"missing,omitempty" jsonschema:"Показать только реплики без готового WAV"`
+}
+
+func scopeForFolders(missing bool) folderScope {
+	if missing {
+		return missingWAV
+	}
+	return allPrepared
 }
 
 func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (object, error) {
@@ -28,7 +37,7 @@ func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (objec
 	if err != nil {
 		return nil, err
 	}
-	tree, err := p.dubFolders(allPrepared)
+	tree, err := p.dubFolders(scopeForFolders(in.Missing))
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +52,8 @@ func (a dubbingMCP) listDubFolders(ctx context.Context, in folderListArg) (objec
 	rows := make([]object, 0, len(node.children))
 	for _, dir := range node.children {
 		child := tree.dirs[dir]
-		rows = append(rows, object{"folder": dir, "total": child.count, "has_children": len(child.children) > 0})
+		rows = append(rows, object{"folder": dir, "total": child.count, "has_children": len(child.children) > 0,
+			"lines": child.progress.total, "translated": child.progress.translated, "dubbed": child.progress.wav})
 	}
 	return object{"parent": parent, "total": node.count, "folders": rows}, ctx.Err()
 }
@@ -92,7 +102,7 @@ func (a dubbingMCP) folderSelection(in redubArg) (*profile, *dubFolders, []strin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	tree, err := p.dubFolders(allPrepared)
+	tree, err := p.dubFolders(scopeForFolders(in.Missing))
 	if err != nil {
 		return nil, nil, nil, err
 	}

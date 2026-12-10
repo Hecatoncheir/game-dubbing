@@ -13,7 +13,13 @@ import (
 	"github.com/spf13/pflag"
 )
 
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("game-dubbing", version)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	ctx, finish, logErr := activity.OpenJournal(ctx)
 	if logErr != nil {

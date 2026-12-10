@@ -27,6 +27,8 @@ type searchArg struct {
 	Query     string `json:"query,omitempty" jsonschema:"Фрагмент ID или текста на исходном или русском языке"`
 	Character string `json:"character,omitempty"`
 	Folder    string `json:"folder,omitempty" jsonschema:"Относительная вложенная директория идентификаторов с учётом вложенности"`
+	Dubbed    bool   `json:"dubbed,omitempty" jsonschema:"Только реплики с готовым дублем по сохранённому прогрессу"`
+	DubText   bool   `json:"dub_text_only,omitempty" jsonschema:"Искать только в подготовленном TXT озвучки"`
 	Offset    int    `json:"offset,omitempty"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"Размер страницы от 1 до 100, по умолчанию 20"`
 }
@@ -95,10 +97,17 @@ func (a dubbingMCP) server() *mcp.Server {
 	registerTool(s, "select_take", "Принять прослушанную пробу, оставить current или скопировать original.", false, a.selectTake)
 	registerTool(s, "list_dub_folders", "Показать вложенные директории подготовленных текстов и количество реплик для выбора перед переозвучкой.", true, a.listDubFolders)
 	registerTool(s, "estimate_redub_folders", "Прогноз переозвучки выбранных директорий без запуска. Возвращает число WAV для копирования (copy), сохранения на месте (keep) и нового синтеза (synthesize).", true, a.estimateRedub)
-	registerTool(s, "start_job", "Запустить фоновую обработку профиля или выбранных директорий. Для redub_folder можно заранее вызвать estimate_redub_folders с теми же директориями и режимом.", false, a.start)
+	registerTool(s, "start_job", "Запустить фоновый этап или обработку директорий. Для render_folders и redub_folder можно заранее вызвать estimate_redub_folders с теми же директориями и режимом.", false, a.start)
 	registerTool(s, "get_job", "Состояние задания, прогресс, последние действия, память и готовые пробы.", true, a.status)
 	registerTool(s, "list_jobs", "Задания выбранной игры, начиная с последних.", true, a.jobs)
 	registerTool(s, "stop_job", "Запросить штатную остановку после текущей единицы работы.", false, a.stop)
+	registerTool(s, "list_preparations", "Поддерживаемые установленные игры и инструкции подготовки.", true, listPreparations)
+	registerTool(s, "prepare_game", "Подготовить профиль установленной игры по инструкции.", false, a.prepareGame)
+	registerTool(s, "get_profile_status", "Готовность этапов, архива и список персонажей профиля.", true, a.profileStatus)
+	registerTool(s, "list_engines", "Движки, доступность моделей и число LoRA.", true, a.engines)
+	registerTool(s, "get_environment", "Проверка окружения и план установки для выбранного движка.", true, getEnvironment)
+	registerTool(s, "install_environment", "Выполнить план подготовки окружения после подтверждения.", false, installEnvironment)
+	registerTool(s, "remove_engine", "Удалить файлы выбранного движка, его LoRA или оба набора после подтверждения.", false, a.deleteEngine)
 	mcp.AddTool(s, &mcp.Tool{Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Name: "get_audio", Description: "Получить WAV оригинала, готовой озвучки или пробы для прослушивания."}, a.audio)
 	return s
 }
@@ -209,23 +218,43 @@ func (a dubbingMCP) search(ctx context.Context, in searchArg) (object, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !inFolder(l.ID, in.Folder) || in.Character != "" && !strings.EqualFold(in.Character, l.Character) {
+		if !inFolder(l.ID, in.Folder) || in.Character != "" && !strings.EqualFold(in.Character, l.Character) ||
+			in.Dubbed && p.Progress.Lines[l.ID].State != "ready" {
 			continue
 		}
-		t, err := p.texts(l.ID)
+		onPage := total >= in.Offset && len(rows) < limit
+		t, match, err := p.searchLine(l, q, in.DubText, onPage)
 		if err != nil {
 			return nil, err
 		}
-		hay := strings.Join([]string{l.ID, t.Source, t.Official, t.Translation, t.Prepared}, "\n")
-		if !strings.Contains(searchText(hay), q) {
+		if !match {
 			continue
 		}
-		if total >= in.Offset && len(rows) < limit {
+		if onPage {
 			rows = append(rows, object{"id": l.ID, "character": l.Character, "texts": t, "saved_state": p.Progress.Lines[l.ID].State})
 		}
 		total++
 	}
 	return object{"total": total, "lines": rows}, nil
+}
+
+func (p *profile) searchLine(l lineSpec, query string, dubTextOnly, onPage bool) (lineTexts, bool, error) {
+	if query == "" && !onPage {
+		return lineTexts{}, true, nil
+	}
+	if dubTextOnly && query != "" {
+		prepared, err := optionalText(p.file(p.Paths.DubText, l.ID+".txt"))
+		match := strings.Contains(searchText(prepared), query)
+		if err != nil || !match || !onPage {
+			return lineTexts{}, match, err
+		}
+	}
+	t, err := p.texts(l.ID)
+	if dubTextOnly || query == "" {
+		return t, true, err
+	}
+	hay := strings.Join([]string{l.ID, t.Source, t.Official, t.Translation, t.Prepared}, "\n")
+	return t, strings.Contains(searchText(hay), query), err
 }
 func (p *profile) findLine(id string) (lineSpec, error) {
 	for _, l := range p.Lines {

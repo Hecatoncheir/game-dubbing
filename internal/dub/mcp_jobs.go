@@ -21,7 +21,9 @@ import (
 
 type startArg struct {
 	redubArg
-	Operation string `json:"operation" jsonschema:"render_missing для недостающих реплик, redub_folder для переозвучки выбранных директорий, build для полной сборки, pack для архива, subtitles для локализации Dispatch"`
+	Operation string `json:"operation" jsonschema:"build, characters, lora, lora-upgrade, text, stress, adapt, render_missing, render_folders, redub_folder, pack или subtitles"`
+	Character string `json:"character,omitempty" jsonschema:"Персонаж для lora-upgrade; по умолчанию все"`
+	AllGames  bool   `json:"all_games,omitempty" jsonschema:"Выполнить build или stress для всех профилей, сохранив задание в game"`
 }
 type variant struct {
 	Engine  string `json:"engine" jsonschema:"omnivoice, spero-1, fish-s2-pro, voxcpm2, cosyvoice3, qwen3-tts или silero"`
@@ -95,12 +97,20 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 		in.Engine = engineFrom(ctx).id()
 	}
 	in.Device = workerDevice(ctx, in.Device)
-	if in.Operation != "redub_folder" && (in.Folders != nil || in.ForceSynthesis) {
-		return nil, errors.New("folders и force_synthesis применяются только к redub_folder")
+	if in.Character != "" && in.Operation != improveStage {
+		return nil, errors.New("character применяется только к lora-upgrade")
 	}
+	if in.AllGames && in.Operation != "build" && in.Operation != "stress" {
+		return nil, errors.New("для всех игр доступны build и stress")
+	}
+	folders := in.Operation == "redub_folder" || in.Operation == "render_folders"
+	if !folders && (in.Folders != nil || in.ForceSynthesis || in.Missing) {
+		return nil, errors.New("folders, missing и force_synthesis применяются только к обработке директорий")
+	}
+	in.Missing = in.Operation == "render_folders"
 	switch in.Operation {
 	case "render_missing":
-	case "redub_folder":
+	case "redub_folder", "render_folders":
 		_, _, dirs, err := a.folderSelection(in.redubArg)
 		if err != nil {
 			return nil, err
@@ -108,7 +118,7 @@ func (a dubbingMCP) start(ctx context.Context, in startArg) (object, error) {
 		if in.Folder == "" {
 			in.Folders = dirs
 		}
-	case "build", "pack", "subtitles":
+	case "build", "pack", "subtitles", "characters", "lora", improveStage, "text", "stress", "adapt":
 		if in.Folder != "" {
 			return nil, errors.New("эта операция обрабатывает профиль целиком")
 		}
@@ -186,7 +196,7 @@ func (a dubbingMCP) launch(game string, req jobRequest) (object, error) {
 	defer alive.Close()
 	now := time.Now()
 	st := jobReport{Job: id, Game: game, Operation: req.Start.Operation, Folder: req.Start.Folder, ID: req.ID, State: "starting", Started: now, Updated: now}
-	if req.Start.Operation == "redub_folder" {
+	if req.Start.Operation == "redub_folder" || req.Start.Operation == "render_folders" {
 		st.Folders, st.ForceSynthesis = req.Start.dirs(), req.Start.ForceSynthesis
 	}
 	if err = saveJSON(filepath.Join(dir, "request.json"), req); err != nil {
@@ -453,10 +463,17 @@ func runJob(ctx context.Context, root string, r jobRequest, take func(takeResult
 	if err != nil {
 		return err
 	}
+	if r.Start.AllGames {
+		return runAllGames(ctx, filepath.Dir(root), r.Start.Operation)
+	}
 	switch r.Start.Operation {
 	case "redub_folder":
 		return renderFolders(ctx, root, allPrepared, !r.Start.ForceSynthesis, r.Start.dirs()...)
-	case "build", "pack", "subtitles":
+	case "render_folders":
+		return renderFolders(ctx, root, missingWAV, !r.Start.ForceSynthesis, r.Start.dirs()...)
+	case improveStage:
+		return improveGame(ctx, root, r.Start.Character)
+	case "build", "pack", "subtitles", "characters", "lora", "text", "stress", "adapt":
 		return processGame(ctx, root, r.Start.Operation, "")
 	case "render_missing":
 		return withRAM(ctx, func(ctx context.Context) error {

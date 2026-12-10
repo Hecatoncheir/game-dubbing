@@ -89,6 +89,35 @@ func TestMCPCompareAndSelectEarlierTake(t *testing.T) {
 	}
 }
 
+func TestMCPSearchCombinesDubTextAndFilters(t *testing.T) {
+	p, item, _ := reviewFixture(t)
+	api := dubbingMCP{filepath.Dir(p.root)}
+	if err := atomicWrite(p.file(p.Paths.DubText, item.line.ID+".txt"), []byte("Прол+ог.")); err != nil {
+		t.Fatal(err)
+	}
+	base := searchArg{Game: filepath.Base(p.root), Query: "ПРОЛОГ", Folder: "s", Character: item.line.Character, DubText: true, Dubbed: true}
+	for _, tc := range []struct {
+		name string
+		edit func(*searchArg)
+		want int
+	}{
+		{"ударение и регистр", func(_ *searchArg) {}, 1},
+		{"соседний эпизод", func(a *searchArg) { a.Folder = "other" }, 0},
+		{"другой персонаж", func(a *searchArg) { a.Character = "other" }, 0},
+		{"исключить текст перевода", func(a *searchArg) { a.Query = "текущий" }, 0},
+		{"поиск во всех текстах", func(a *searchArg) { a.Query, a.DubText = "текущий", false }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := base
+			tc.edit(&args)
+			found, err := api.search(context.Background(), args)
+			if err != nil || found["total"] != tc.want {
+				t.Fatal(found, err)
+			}
+		})
+	}
+}
+
 func TestMCPJobLivenessAndStop(t *testing.T) {
 	root := t.TempDir()
 	a := dubbingMCP{root}
