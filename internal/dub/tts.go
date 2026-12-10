@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -116,11 +115,14 @@ func (e ttsEngine) prompt(text, subtitle string) string {
 
 func (p *profile) synthesizeTake(ctx context.Context, l lineSpec, o options, dir string) (string, error) {
 	reference := p.file(p.Paths.Original, p.Characters[l.Character].Reference)
+	subtitle, err := optionalText(p.file(p.Paths.TranslateText, l.ID+".txt"))
+	if err != nil {
+		return "", err
+	}
+	if addedDubEcho(subtitle, o.text) {
+		return "", fmt.Errorf("%w: %s", errUnusableTake, echoProblem)
+	}
 	if engineFrom(ctx).curatedLoRA() {
-		subtitle, err := readTextFile(p.file(p.Paths.TranslateText, l.ID+".txt"))
-		if err != nil && !os.IsNotExist(err) {
-			return "", err
-		}
 		o.subtitle = subtitle
 	}
 	if _, ok := p.adapters[l.Character]; !ok && engineFrom(ctx) != sileroTTS {

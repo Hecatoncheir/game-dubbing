@@ -187,6 +187,10 @@ func TestInvalidAdaptationUsesSourceBeforeSynthesis(t *testing.T) {
 		{"Как скажешь.", "Скажешь."},
 		{"Дай разберусь.", "Дай."},
 		{"Не трогай эти часы.", "Трогай эти часы."},
+		{"Конечно.", "Да.да"},
+		{"Я т-так вспотел... аж промок.", "Я так вспотел, аж промок.промок"},
+		{"В-все видели?! Я зажигал! Нет! Я топил. Водобой!", "В- все в+идели?! Я топ+ил. Водоб+ой!водоб+ой"},
+		{"Мне нравится. В духе сегодняшнего дня.", "Мне нр+авится. В д+ухе дня.в д+ухе дня"},
 	} {
 		t.Run(tc.candidate, func(t *testing.T) {
 			reply, err := json.Marshal(map[string]string{"line": tc.candidate})
@@ -215,6 +219,66 @@ func TestRejectedMeaningRestoresOriginalAfterBetterCandidate(t *testing.T) {
 	})
 	if err != nil || got.text != source {
 		t.Fatal(got, err)
+	}
+}
+
+func TestDubEchoComparedWithSubtitle(t *testing.T) {
+	for _, tc := range []struct {
+		subtitle, prepared string
+		echo               bool
+	}{
+		{"Ещё.", "Ещ+ё! ещЕ́.", true},
+		{"В духе дня.", "В д+ухе дня. В духе дня!", true},
+		{"(Да, да.) Конечно.", "Да.да", true},
+		{"Ещё, ещё!", "Ещ+ё! ещЕ́.", false},
+		{"Ещё, ещё!", "Ещё! Ещё! Ещё!", true},
+		{"Конечно, конечно...", "Да, да.", false},
+		{"Я т-так вспотел... аж промок.", "Я т-так вспот+ел... аж пром+ок.", false},
+		{"Мне нравится. В духе сегодняшнего дня.", "Мне нравится. В духе дня.", false},
+		{"", "Да.да", false},
+	} {
+		if got := addedDubEcho(tc.subtitle, tc.prepared); got != tc.echo {
+			t.Errorf("субтитр %q, текст %q: повтор = %v", tc.subtitle, tc.prepared, got)
+		}
+	}
+}
+
+func TestLegacyDubEchoRestoredForFolder(t *testing.T) {
+	p, item, _ := reviewFixture(t)
+	line := item.line
+	const source, bad = "Я т-так вспотел... аж промок.", "Я так вспотел, аж промок.промок"
+	txt := p.file(p.Paths.DubText, line.ID+".txt")
+	for path, content := range map[string]string{
+		p.file(p.Paths.TranslateText, line.ID+".txt"): source,
+		txt: bad,
+	} {
+		if err := atomicWrite(path, []byte(content+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := lineState{AccentText: accentSignature(bad)}
+	p.Progress.Lines[line.ID] = old
+	if state := p.inspectLine(line, old); state.Adapted || state.State != "pending_adaptation" {
+		t.Fatal(state)
+	}
+	ctx := withEngine(context.Background(), omniVoice)
+	if _, err := p.synthesizeTake(ctx, line, options{text: bad}, t.TempDir()); !errors.Is(err, errUnusableTake) {
+		t.Fatalf("проба с повтором: %v", err)
+	}
+	if err := p.commitReview(reviewTake{ID: line.ID, Text: source, Spoken: bad}); !errors.Is(err, errUnusableTake) {
+		t.Fatalf("приём старой пробы с повтором: %v", err)
+	}
+	if _, err := os.Stat(p.file(reviewDir, "accepting.json")); !os.IsNotExist(err) {
+		t.Fatal("произошла запись отклонённой пробы", err)
+	}
+	tone := recorder{initialized: true, frontend: &accentLexicon{}}
+	next, _, err := p.prepareFolderTake(ctx, line, &tone, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTextFile(txt)
+	if err != nil || withoutStress(got) != source || !p.inspectLine(line, next).Adapted {
+		t.Fatalf("после восстановления: %q, %v", got, err)
 	}
 }
 

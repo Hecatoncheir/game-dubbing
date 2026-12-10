@@ -326,6 +326,19 @@ func (p *profile) prepareFolderVoices(ctx context.Context, names []string) error
 	return nil
 }
 
+// Прогноз и озвучка директории ищут подходящие WAV по одной формулировке.
+func (p *profile) folderWording(l lineSpec, prepared string) (text, subtitle string, err error) {
+	subtitle, err = optionalText(p.file(p.Paths.TranslateText, l.ID+".txt"))
+	if err != nil {
+		return "", "", err
+	}
+	if addedDubEcho(subtitle, prepared) {
+		text, err = subtitleWords(subtitle)
+		return text, subtitle, err
+	}
+	return prepared, subtitle, nil
+}
+
 // Возвращает ID использованного дубля или подготовленное состояние для синтеза.
 func (p *profile) prepareFolderTake(ctx context.Context, l lineSpec, tone *recorder, takes folderTakes) (lineState, string, error) {
 	old := p.Progress.Lines[l.ID]
@@ -340,16 +353,19 @@ func (p *profile) prepareFolderTake(ctx context.Context, l lineSpec, tone *recor
 	if text == "" {
 		return old, "", errors.New("пустой текст для озвучки")
 	}
-	sub, err := readTextFile(p.file(p.Paths.TranslateText, l.ID+".txt"))
-	if err != nil && !os.IsNotExist(err) {
+	spoken, sub, err := p.folderWording(l, text)
+	if err != nil {
 		return old, "", err
 	}
 	original, err := fileDigest(p.file(p.Paths.Original, l.ID+".wav"))
 	if err != nil {
 		return old, "", err
 	}
-	if old.AccentText != accentSignature(text) {
-		marked, err := tone.markForTake(ctx, p.spokenText(text))
+	if spoken != text {
+		activity.Printf(ctx, "%s · %s. Восстанавливаю исходный субтитр.\n", l.ID, echoProblem)
+	}
+	if spoken != text || old.AccentText != accentSignature(text) {
+		marked, err := tone.markForTake(ctx, p.spokenText(spoken))
 		if err != nil {
 			return old, "", err
 		}

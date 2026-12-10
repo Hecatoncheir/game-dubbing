@@ -132,6 +132,9 @@ func (p *profile) adaptWithVoice(ctx context.Context, line lineSpec, subtitle, w
 		if err != nil {
 			return timedPhrase{}, err
 		}
+		if addedDubEcho(subtitle, spoken) {
+			return timedPhrase{}, fmt.Errorf("%w: %s", errPronunciation, echoProblem)
+		}
 		marked, err := r.markForTake(ctx, spoken)
 		if err != nil {
 			return timedPhrase{}, err

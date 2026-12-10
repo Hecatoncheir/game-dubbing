@@ -304,6 +304,15 @@ func acceptReview(root string, item reviewItem, choice string) error {
 }
 
 func (p *profile) commitReview(t reviewTake) error {
+	if !t.UseOriginal {
+		subtitle, err := optionalText(p.file(p.Paths.TranslateText, t.ID+".txt"))
+		if err != nil {
+			return err
+		}
+		if addedDubEcho(subtitle, t.Text) || t.Spoken != t.Text && addedDubEcho(subtitle, t.Spoken) {
+			return fmt.Errorf("%w: %s", errUnusableTake, echoProblem)
+		}
+	}
 	if err := writeTake(p.file(reviewDir, "accepting.json"), t); err != nil {
 		return err
 	}

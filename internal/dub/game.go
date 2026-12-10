@@ -261,7 +261,7 @@ func (p *profile) inspectPrepared(l lineSpec, s lineState, english, text, origin
 		s.State, s.Problem = "blocked", err.Error()
 		return s, ""
 	}
-	s.Adapted = prepared != "" && (s.AdaptSource == "" || s.AdaptSource == key)
+	s.Adapted = prepared != "" && (s.AdaptSource == "" || s.AdaptSource == key) && !addedDubEcho(text, prepared)
 	if s.Adapted {
 		s.Translated, s.State = true, "pending_dub"
 		s.AdaptSource = key

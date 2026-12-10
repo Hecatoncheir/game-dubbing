@@ -90,6 +90,11 @@ func (p *profile) estimateFolders(ctx context.Context, tree *dubFolders, dirs []
 			counts.synth++
 			continue
 		}
+		text, _, err = p.folderWording(l, text)
+		if err != nil {
+			counts.unavailable++
+			continue
+		}
 		source, err := plan.next(ctx, p, l, phraseForTake(l, text), original)
 		if err != nil {
 			return counts, err
