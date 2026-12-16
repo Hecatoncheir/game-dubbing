@@ -16,6 +16,7 @@ import (
 
 	"game-dubbing/internal/dispatch"
 	"game-dubbing/internal/models"
+	"game-dubbing/internal/poe2"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -268,6 +269,16 @@ func (p *profile) validate(stage string) error {
 				return fmt.Errorf("%s: нужен ID одной реплики", f.Target)
 			}
 			used[f.Line] = true
+		case poe2.Format:
+			if len(p.Package.Files) != 1 || f.Target != poe2.IndexPath || len(f.Samples) == 0 || len(f.Timelines) > 0 || f.Line != "" || !hexID(f.SourceHash, 64) || f.Quality < 0 || f.Quality > 10 {
+				return fmt.Errorf("неверное описание замены Bundles2")
+			}
+			for virtual, id := range f.Samples {
+				if !poe2.ValidPath(virtual) || !ids[id] || used[id] {
+					return fmt.Errorf("неверное соответствие Bundles2 %q → %q", virtual, id)
+				}
+				used[id] = true
+			}
 		case "fmod-fsb5-vorbis":
 			if len(f.Samples)+len(f.Timelines) == 0 || len(f.SourceHash) != 64 || f.Quality < 0 || f.Quality > 10 || f.Line != "" {
 				return fmt.Errorf("%s: проверьте samples, source_sha256 и vorbis_quality", f.Target)

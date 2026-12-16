@@ -23,16 +23,24 @@ type encodedVoice struct {
 
 // Таблица поиска FSB содержит пары «номер отсчёта, смещение пакета».
 func encodeVorbis(ctx context.Context, wav string, quality, channels int) (encodedVoice, error) {
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", wav, "-map", "0:a:0", "-ac", strconv.Itoa(channels), "-c:a", "libvorbis", "-q:a", strconv.Itoa(quality), "-f", "ogg", "pipe:1")
-	cmd.Stderr = activity.Stderr(ctx)
-	ogg, err := cmd.Output()
+	ogg, err := oggVorbis(ctx, wav, quality, channels)
 	if err != nil {
 		return encodedVoice{}, err
 	}
 	return readOgg(ogg)
 }
 
+func oggVorbis(ctx context.Context, wav string, quality, channels int) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", wav, "-map", "0:a:0", "-ac", strconv.Itoa(channels), "-c:a", "libvorbis", "-q:a", strconv.Itoa(quality), "-f", "ogg", "pipe:1")
+	cmd.Stderr = activity.Stderr(ctx)
+	return cmd.Output()
+}
+
 func readOgg(data []byte) (encodedVoice, error) {
+	return parseOgg(data, nil)
+}
+
+func parseOgg(data []byte, header func([]byte) error) (encodedVoice, error) {
 	var v encodedVoice
 	var packet, seek []byte
 	count := 0
@@ -57,6 +65,11 @@ func readOgg(data []byte) (encodedVoice, error) {
 			data = data[l:]
 			if l == 255 {
 				continue
+			}
+			if count < 3 && header != nil {
+				if err := header(packet); err != nil {
+					return v, err
+				}
 			}
 			switch count {
 			case 0:

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"game-dubbing/internal/activity"
+	"game-dubbing/internal/poe2"
 )
 
 type archivePlan struct {
@@ -319,6 +320,12 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 			return err
 		}
 	}
+	if len(plan.Files) == 1 && plan.Files[0].Format == poe2.Format {
+		activity.Printf(ctx, "Экспериментальная сборка PoE 2 содержит полный индекс. Проверяйте её на отдельной копии игры.\n")
+		if err := p.checkPoE2Source(steam, plan.Files[0]); err != nil {
+			return err
+		}
+	}
 	total := plan.workUnits()
 	if plan.Tree == "" {
 		activity.Printf(ctx, "Реплик для упаковки · %d из %d\n", plan.lines, len(p.Lines))
@@ -376,6 +383,9 @@ func (p *profile) pack(ctx context.Context, steam string) error {
 }
 
 func (p *profile) packFiles(ctx context.Context, z *zip.Writer, steam string, selected packageSpec) error {
+	if len(selected.Files) == 1 && selected.Files[0].Format == poe2.Format {
+		return p.packPoE2(ctx, z, steam, selected.Files[0])
+	}
 	total := selected.workUnits()
 	done := 0
 	track := func(parts int, item string) { activity.Step(ctx, packStage, done+parts, total, item) }

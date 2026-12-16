@@ -15,6 +15,7 @@ import (
 
 	"game-dubbing/internal/activity"
 	"game-dubbing/internal/platform"
+	"game-dubbing/internal/poe2"
 	"game-dubbing/internal/steam"
 	"go.yaml.in/yaml/v3"
 )
@@ -25,6 +26,7 @@ type preparation struct {
 	Version                   int
 	AppID                     string `json:"app_id"`
 	Profile, Format, Language string
+	Address                   string `json:"address,omitempty"`
 	Requires                  []string
 	Characters                map[string]string
 	Lines                     []prepareLine
@@ -120,6 +122,10 @@ func loadRecipe(file string) (*preparation, error) {
 		}
 	}
 	switch r.Format {
+	case poe2.Format:
+		if r.AppID != "2694490" || !slices.Contains(r.Requires, poe2.IndexPath) || (r.Address != "" && r.Address != "male" && r.Address != "female") {
+			return nil, fmt.Errorf("проверьте App ID, индекс Bundles2 и address (male или female)")
+		}
 	case "dispatch-fmod", "wav":
 		if len(r.Lines) == 0 {
 			return nil, fmt.Errorf("пустой список реплик")
@@ -226,6 +232,10 @@ func (r *preparation) available(root string) error {
 			return fmt.Errorf("%s · требуется исходный банк подходящей версии", b.File)
 		}
 	}
+	if r.Format == poe2.Format {
+		_, err := poe2.Module()
+		return err
+	}
 	if r.Format == "external" {
 		_, _, err := r.helperSource()
 		return err
@@ -286,6 +296,10 @@ func (g preparableGame) prepare(ctx context.Context, games string) error {
 		cmd.Stdout = activity.Stderr(ctx)
 		cmd.Stderr = cmd.Stdout
 		if err = cmd.Run(); err != nil {
+			return err
+		}
+	} else if r.Format == poe2.Format {
+		if err = g.preparePoE2(ctx, root); err != nil {
 			return err
 		}
 	} else if err = g.buildProfile(ctx, root); err != nil {

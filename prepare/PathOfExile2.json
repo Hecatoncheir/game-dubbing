@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "app_id": "2694490",
+  "profile": "PoE2-Act1",
+  "format": "poe2-act1",
+  "address": "male",
+  "language": "en",
+  "requires": ["Bundles2/_.index.bin"]
+}
